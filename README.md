@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/icons/unforgettable-type-mark-dark.png">
-  <img src="assets/icons/unforgettable-type-mark-light.png" width="72" alt="Unforgettable Type logo">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/icons/unforgettable-type-mark-dark.png?v=2">
+  <img src="assets/icons/unforgettable-type-mark-light.png?v=2" width="72" alt="Unforgettable Type logo">
 </picture>
 
 # Unforgettable Type
@@ -23,7 +23,7 @@ font files, in one quiet window.
 [Report a bug](https://github.com/iyesska/UnforgettableType/issues/new?template=bug_report.yml) ·
 [Request a feature](https://github.com/iyesska/UnforgettableType/issues/new?template=feature_request.yml)
 
-<img src="docs/screenshots/main-dark.png" alt="Unforgettable Type in the dark theme with Bahnschrift selected at 48 px" width="900">
+<img src="docs/screenshots/main-dark.png?v=2" alt="Unforgettable Type in the dark theme with Bahnschrift selected at 48 px" width="900">
 
 <sub>The dark theme, a system family, and the live specimen drawn in Bahnschrift.</sub>
 
@@ -91,8 +91,8 @@ runtime, no accounts, no telemetry, and no font ever leaves the machine.
 - A command line for screenshots and reproducible checks.
 
 <p align="center">
-  <img src="docs/screenshots/main-light.png" width="440" alt="Unforgettable Type in the light theme with Segoe UI selected">
-  <img src="docs/screenshots/main-spanish.png" width="440" alt="Unforgettable Type with the Spanish interface">
+  <img src="docs/screenshots/main-light.png?v=2" width="440" alt="Unforgettable Type in the light theme with Segoe UI selected">
+  <img src="docs/screenshots/main-spanish.png?v=2" width="440" alt="Unforgettable Type with the Spanish interface">
 </p>
 
 ## Install
