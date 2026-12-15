@@ -256,35 +256,6 @@ void MainWindow::PaintToolbar() {
                   search_focused ? theme_.text_secondary : theme_.text_muted, 1.3f);
 
     const bool has_query = !search_query_.empty();
-    const D2D1_RECT_F text_rect = search_text_rect(search, has_query);
-    const float available = ui::rect_width(text_rect);
-    const float offset =
-        search_focused
-            ? search_scroll_offset(renderer_, search_query_, search_caret_, available)
-            : 0.0f;
-    renderer_.push_clip(text_rect);
-    if (!has_query) {
-        renderer_.draw_text(core::tr(L"Search fonts"), text_rect, 12.5f,
-                            DWRITE_FONT_WEIGHT_MEDIUM, theme_.text_muted);
-    } else {
-        const float text_width =
-            renderer_.measure_text(search_query_, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM) + 24.0f;
-        const D2D1_RECT_F shifted =
-            D2D1::RectF(text_rect.left - offset, text_rect.top,
-                        text_rect.left - offset + std::max(available, text_width), text_rect.bottom);
-        renderer_.draw_text(search_query_, shifted, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, theme_.text);
-    }
-    if (search_focused && caret_visible_) {
-        const float caret_x =
-            text_rect.left + search_caret_pixel(renderer_, search_query_, search_caret_) - offset;
-        const float clamped_x =
-            std::clamp(caret_x, text_rect.left, std::max(text_rect.left, text_rect.right - 1.0f));
-        if (ID2D1SolidColorBrush* caret = renderer_.brush(theme_.accent)) {
-            target->DrawLine(D2D1::Point2F(clamped_x, search.top + 8.0f),
-                             D2D1::Point2F(clamped_x, search.bottom - 8.0f), caret, 1.2f);
-        }
-    }
-    renderer_.pop_clip();
 
     if (has_query && ui::rect_width(search_clear_rect_) > 0.0f) {
         const D2D1_RECT_F clear = search_clear_rect_;

@@ -10,6 +10,7 @@
 #include "platform/windows/system_theme.h"
 
 #include <windows.h>
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -157,6 +158,7 @@ bool MainWindow::UseDarkTheme() const {
 void MainWindow::ApplyTheme() {
     theme_ = ui::make_theme(!UseDarkTheme(), platform::system_uses_high_contrast());
     dialog_.SetTheme(theme_);
+    UpdateSearchEditStyle();
     if (window_ != nullptr) {
         const BOOL dark = theme_.dark ? TRUE : FALSE;
         DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
@@ -166,6 +168,7 @@ void MainWindow::ApplyTheme() {
 
 void MainWindow::ApplyLanguage() {
     core::set_language(EffectiveLanguage());
+    UpdateSearchEditStyle();
     Layout();
     InvalidateAll();
 }
@@ -319,11 +322,8 @@ void MainWindow::OnFontsReady() {
     library_loaded_ = true;
     scanning_ = false;
 
-    renderer_.RefreshSystemCollection();
-    loose_collection_.Reset();
-    if (!library_.loaded_files.empty()) {
-        loose_collection_ = renderer_.build_file_collection(library_.loaded_files);
-    }
+    renderer_.SetSystemCollection(std::move(library_.system_collection));
+    loose_collection_ = std::move(library_.loose_collection);
     UpdateDefaultStatus();
     RefreshFilter(selected_key_);
 
@@ -546,7 +546,8 @@ void MainWindow::SelectFamilyByKey(const std::wstring& key) {
         if (core::family_key(family) == key) {
             filter_ = Filter::All;
             search_query_.clear();
-            search_caret_ = 0;
+            SetSearchEditText(L"");
+            PositionSearchEdit();
             list_scroll_ = 0;
             RefreshFilter(key);
             SelectVisible(selected_visible_, false, true);
@@ -933,91 +934,292 @@ void MainWindow::RefreshSearchFilter() {
 void MainWindow::SetFocusArea(FocusArea area) {
     focus_ = area;
     if (window_ != nullptr) {
-        if (area == FocusArea::Search) {
-            caret_visible_ = true;
-            caret_last_tick_ = GetTickCount();
-            SetTimer(window_, kCaretTimer, kCaretBlinkMs, nullptr);
-        } else {
-            KillTimer(window_, kCaretTimer);
-            caret_visible_ = true;
+        if (area == FocusArea::Search && search_edit_ != nullptr) {
+            SetFocus(search_edit_);
+        } else if (!dialog_.open()) {
+            SetFocus(window_);
         }
     }
     InvalidateAll();
+}
+
+void MainWindow::CycleFocusArea(int delta) {
+    const FocusArea order[] = { FocusArea::Search, FocusArea::List, FocusArea::Detail };
+    int current = 0;
+    for (int index = 0; index < 3; ++index) {
+        if (order[index] == focus_) {
+            current = index;
+            break;
+        }
+    }
+    const int next = ((current + delta) % 3 + 3) % 3;
+    if (order[next] == FocusArea::Search) {
+        FocusSearch();
+    } else {
+        SetFocusArea(order[next]);
+    }
 }
 
 void MainWindow::FocusSearch() {
     SetFocusArea(FocusArea::Search);
-    search_caret_ = static_cast<int>(search_query_.size());
-    caret_visible_ = true;
-    caret_last_tick_ = GetTickCount();
+    if (search_edit_ != nullptr) {
+        const int length = GetWindowTextLengthW(search_edit_);
+        SendMessageW(search_edit_, EM_SETSEL, static_cast<WPARAM>(length),
+                     static_cast<LPARAM>(length));
+        SendMessageW(search_edit_, EM_SCROLLCARET, 0, 0);
+    }
     InvalidateAll();
 }
 
-void MainWindow::SetSearchQuery(std::wstring query, int caret) {
+void MainWindow::SetSearchQuery(std::wstring query) {
     if (query.size() > static_cast<std::size_t>(kSearchMaxLength)) {
         query.resize(static_cast<std::size_t>(kSearchMaxLength));
     }
     const bool changed = query != search_query_;
-    search_query_ = std::move(query);
     if (changed) {
+        search_query_ = std::move(query);
         list_scroll_ = 0;
-        RefreshFilter(selected_key_);
     }
-    search_caret_ =
-        std::clamp(caret, 0, static_cast<int>(search_query_.size()));
-    caret_visible_ = true;
-    caret_last_tick_ = GetTickCount();
-    if (window_ != nullptr) {
-        SetTimer(window_, kCaretTimer, kCaretBlinkMs, nullptr);
+    SetSearchEditText(search_query_);
+    PositionSearchEdit();
+    if (changed) {
+        RefreshFilter(selected_key_);
     }
     InvalidateAll();
 }
 
-bool MainWindow::PasteIntoSearch() {
-    if (window_ == nullptr || OpenClipboard(window_) == FALSE) {
-        return false;
+void MainWindow::CreateSearchEdit() {
+    if (window_ == nullptr || search_edit_ != nullptr) {
+        return;
     }
-    std::wstring pasted;
-    HANDLE data = GetClipboardData(CF_UNICODETEXT);
-    if (data != nullptr) {
-        const wchar_t* text = static_cast<const wchar_t*>(GlobalLock(data));
-        if (text != nullptr) {
-            for (const wchar_t* cursor = text; *cursor != L'\0'; ++cursor) {
-                const wchar_t character = *cursor;
-                if (character == L'\r' || character == L'\n' || character == L'\t') {
-                    if (pasted.empty() || pasted.back() != L' ') {
-                        pasted.push_back(L' ');
-                    }
-                } else if (character >= 32) {
-                    pasted.push_back(character);
-                }
-            }
-            GlobalUnlock(data);
+    search_edit_ = CreateWindowExW(
+        0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_LEFT | ES_AUTOHSCROLL, 0, 0, 10, 10,
+        window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSearchEditId)), instance_, nullptr);
+    if (search_edit_ == nullptr) {
+        return;
+    }
+    SetWindowSubclass(search_edit_, &MainWindow::SearchEditProc, 1,
+                      reinterpret_cast<DWORD_PTR>(this));
+    SendMessageW(search_edit_, EM_SETLIMITTEXT, static_cast<WPARAM>(kSearchMaxLength), 0);
+    UpdateSearchEditStyle();
+    PositionSearchEdit();
+}
+
+void MainWindow::UpdateSearchEditStyle() {
+    if (search_edit_ == nullptr) {
+        return;
+    }
+    if (search_edit_brush_ != nullptr) {
+        DeleteObject(search_edit_brush_);
+        search_edit_brush_ = nullptr;
+    }
+    search_edit_brush_ = CreateSolidBrush(to_gdi(theme_.content));
+
+    UINT dpi = window_ != nullptr ? GetDpiForWindow(window_) : 0;
+    if (dpi == 0) {
+        dpi = 96;
+    }
+    if (search_edit_font_ == nullptr || search_edit_dpi_ != dpi) {
+        HFONT old_font = search_edit_font_;
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        search_edit_font_ = CreateFontW(
+            -static_cast<int>(std::lround(12.5f * scale)), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Manrope");
+        if (search_edit_font_ != nullptr) {
+            SendMessageW(search_edit_, WM_SETFONT,
+                         reinterpret_cast<WPARAM>(search_edit_font_), TRUE);
+        }
+        if (old_font != nullptr && old_font != search_edit_font_) {
+            DeleteObject(old_font);
+        }
+        search_edit_dpi_ = dpi;
+    }
+
+    const std::wstring cue = core::tr(L"Search fonts");
+    SendMessageW(search_edit_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
+    SendMessageW(search_edit_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(0, 0));
+    if (search_edit_brush_ != nullptr) {
+        InvalidateRect(search_edit_, nullptr, TRUE);
+    }
+}
+
+void MainWindow::PositionSearchEdit() {
+    if (search_edit_ == nullptr || window_ == nullptr ||
+        search_rect_.right <= search_rect_.left) {
+        return;
+    }
+    UINT dpi = GetDpiForWindow(window_);
+    if (dpi == 0) {
+        dpi = 96;
+    }
+    if (search_edit_dpi_ != 0 && search_edit_dpi_ != dpi) {
+        UpdateSearchEditStyle();
+    }
+    const float scale = static_cast<float>(dpi) / 96.0f;
+    const D2D1_RECT_F text_rect = search_text_rect(search_rect_, !search_query_.empty());
+    constexpr float kEditHeight = 22.0f;
+    const float center_y = (search_rect_.top + search_rect_.bottom) * 0.5f;
+    const float top = center_y - kEditHeight * 0.5f;
+    const int x = static_cast<int>(std::lround(text_rect.left * scale));
+    const int y = static_cast<int>(std::lround(top * scale));
+    const int width =
+        std::max(1, static_cast<int>(std::lround((text_rect.right - text_rect.left) * scale)));
+    const int height =
+        std::max(1, static_cast<int>(std::lround(kEditHeight * scale)));
+    RECT current{};
+    if (GetWindowRect(search_edit_, &current) != FALSE) {
+        POINT origin{ current.left, current.top };
+        ScreenToClient(window_, &origin);
+        if (origin.x == x && origin.y == y && current.right - current.left == width &&
+            current.bottom - current.top == height) {
+            return;
         }
     }
-    CloseClipboard();
-    while (!pasted.empty() && pasted.back() == L' ') {
-        pasted.pop_back();
+    SetWindowPos(search_edit_, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void MainWindow::UpdateSearchEditVisibility() {
+    if (search_edit_ == nullptr || window_ == nullptr) {
+        return;
     }
-    if (pasted.empty()) {
+    ShowWindow(search_edit_, SW_SHOW);
+}
+
+std::wstring MainWindow::SearchEditText() const {
+    if (search_edit_ == nullptr) {
+        return {};
+    }
+    const int length = GetWindowTextLengthW(search_edit_);
+    if (length <= 0) {
+        return {};
+    }
+    std::wstring text(static_cast<std::size_t>(length) + 1, L'\0');
+    GetWindowTextW(search_edit_, text.data(), static_cast<int>(text.size()));
+    text.resize(static_cast<std::size_t>(length));
+    return text;
+}
+
+void MainWindow::SetSearchEditText(const std::wstring& text) {
+    if (search_edit_ == nullptr) {
+        return;
+    }
+    if (SearchEditText() == text) {
+        return;
+    }
+    const bool previous_suppress = search_edit_suppress_;
+    search_edit_suppress_ = true;
+    SetWindowTextW(search_edit_, text.c_str());
+    search_edit_suppress_ = previous_suppress;
+}
+
+bool MainWindow::HandleSearchEditKey(WPARAM key) {
+    if (window_ == nullptr || dialog_.open()) {
         return false;
     }
-    const std::size_t position = static_cast<std::size_t>(
-        std::clamp(search_caret_, 0, static_cast<int>(search_query_.size())));
-    const std::size_t remaining =
-        static_cast<std::size_t>(kSearchMaxLength) > search_query_.size()
-            ? static_cast<std::size_t>(kSearchMaxLength) - search_query_.size()
-            : 0;
-    if (pasted.size() > remaining) {
-        pasted.resize(remaining);
-    }
-    if (pasted.empty()) {
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    if (alt) {
         return false;
     }
-    std::wstring next = search_query_;
-    next.insert(position, pasted);
-    SetSearchQuery(std::move(next), static_cast<int>(position + pasted.size()));
-    return true;
+    if (ctrl) {
+        if (key == 'F') {
+            FocusSearch();
+            return true;
+        }
+        if (key == 'E') {
+            EditSampleText();
+            return true;
+        }
+        if (key == VK_OEM_COMMA) {
+            OpenSettings();
+            return true;
+        }
+        if (key == 'O') {
+            RunAction(shift ? Action::AddFolder : Action::AddFonts);
+            return true;
+        }
+        if (key == 'I') {
+            if (show_install_button_ || show_uninstall_button_) {
+                RunAction(Action::Install);
+            }
+            return true;
+        }
+        if (key == 'D') {
+            ToggleFavorite();
+            return true;
+        }
+        if (key == VK_OEM_MINUS || key == VK_SUBTRACT) {
+            SetSpecimenSize(settings_.specimen_size - 4);
+            return true;
+        }
+        if (key == VK_OEM_PLUS || key == VK_ADD) {
+            SetSpecimenSize(settings_.specimen_size + 4);
+            return true;
+        }
+        if (key == 'A') {
+            SendMessageW(search_edit_, EM_SETSEL, 0, -1);
+            return true;
+        }
+        // Ctrl+C/V/X/Z stay with the native edit control.
+        return false;
+    }
+    switch (key) {
+    case VK_TAB:
+        CycleFocusArea(shift ? -1 : 1);
+        return true;
+    case VK_ESCAPE:
+        if (!search_query_.empty()) {
+            SetSearchQuery(L"");
+        } else {
+            SetFocusArea(FocusArea::List);
+        }
+        return true;
+    case VK_RETURN:
+    case VK_UP:
+    case VK_DOWN:
+        if (!visible_.empty()) {
+            SetFocusArea(FocusArea::List);
+        }
+        return true;
+    case VK_F5:
+        RunAction(Action::Refresh);
+        return true;
+    default:
+        return false;
+    }
+}
+
+LRESULT CALLBACK MainWindow::SearchEditProc(HWND window, UINT message, WPARAM wparam,
+                                            LPARAM lparam, UINT_PTR subclass, DWORD_PTR ref) {
+    (void)subclass;
+    auto* self = reinterpret_cast<MainWindow*>(ref);
+    if (self != nullptr) {
+        if (message == WM_KEYDOWN) {
+            if (self->HandleSearchEditKey(wparam)) {
+                return 0;
+            }
+        } else if (message == WM_CHAR) {
+            if (wparam == L'\r' || wparam == L'\n' || wparam == L'\t' || wparam == 27) {
+                return 0;
+            }
+        } else if (message == WM_SETFOCUS) {
+            self->focus_ = FocusArea::Search;
+            self->InvalidateAll();
+        } else if (message == WM_KILLFOCUS) {
+            if (self->focus_ == FocusArea::Search) {
+                self->focus_ = FocusArea::List;
+                self->InvalidateAll();
+            }
+        } else if (message == WM_NCDESTROY) {
+            RemoveWindowSubclass(window, &MainWindow::SearchEditProc, 1);
+            if (self->search_edit_ == window) {
+                self->search_edit_ = nullptr;
+            }
+        }
+    }
+    return DefSubclassProc(window, message, wparam, lparam);
 }
 
 void MainWindow::MoveSelection(int delta) {

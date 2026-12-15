@@ -26,10 +26,12 @@ to their implementations (`font_library.h`, `font_install.h`, `font_collection.h
   copy/delete font files.
 - **Font scan worker** (`core::FontLoader`): one background thread that waits for a
   `ScanRequest` (loose sources plus interface language), builds a complete `FontLibrary`
-  with its own DirectWrite factory, and posts a completion message to the window. Requests
-  carry a generation number; results from an outdated scan are discarded when they arrive,
-  so a refresh or source change never flashes stale fonts. If requests pile up, the newest
-  one wins.
+  with its own DirectWrite factory — including the system and loose-file collections the UI
+  adopts — and posts a completion message to the window. Requests carry a generation number;
+  results from an outdated scan are discarded when they arrive, and a newer request or
+  shutdown sets a cancel flag checked while walking folders and enumerating collections, so
+  a refresh or source change never flashes stale fonts. If requests pile up, the newest one
+  wins.
 - **Action worker**: Install and Uninstall run on a short-lived thread. While it is busy the
   action button is disabled; completion is posted back to the window, which updates the
   status line, shifts favorite keys between the loose and installed identities, and starts
@@ -61,8 +63,12 @@ in when the worker reports back.
   axes, metadata) and action bar (install/uninstall, copy CSS, reveal, favorite) above a
   status bar.
 - Dialogs are separate modal windows drawing their own chrome while keeping a native edit
-  control for text entry. Destructive confirmations open with the cancel/keep button
-  focused; `Enter` activates the focused button, `Tab` cycles, `Esc` cancels.
+  control for text entry. The toolbar search field is also a native `EDIT` child control
+  (Manrope via GDI, themed through `WM_CTLCOLOREDIT`, with a localized cue banner), so
+  selection, clipboard, IME and autocomplete behave like standard Windows editing while the
+  window keeps its shortcuts through a subclass procedure. Destructive confirmations open
+  with the cancel/keep button focused; `Enter` activates the focused button, `Tab` cycles,
+  `Esc` cancels.
 
 ## Font pipeline
 
@@ -75,7 +81,7 @@ in when the worker reports back.
 | Paths and metadata       | `IDWriteFontFace3::GetFontFaceReference` → `IDWriteFontFile` → `IDWriteLocalFontFileLoader`; informational strings for foundry, designer, version, license, copyright, trademark, full name and PostScript name |
 | Variable axes            | `IDWriteFontFace5::HasVariations` → `IDWriteFontResource` axis count, ranges, default values and localized axis names |
 | Per-user detection       | A system family is removable from the app only when every variant file lives inside `%LOCALAPPDATA%\Microsoft\Windows\Fonts` |
-| CSS                      | `build_font_css`: `@font-face` per style with `local()`, a percent-encoded `file:///` URL, weight, style and `display: swap`, plus `.specimen` |
+| CSS                      | `build_font_css`: `@font-face` per style with `local()`, weight, style, stretch and `display: swap`, a percent-encoded `file:` URL only for loose single-file fonts (not installed families or `.ttc`/`.otc`), plus `.specimen` |
 | Specimen and glyph check | `Renderer::draw_specimen`; `specimen_covers_all/any` map the visible code points through `IDWriteFontFace::GetGlyphIndices` to detect missing glyphs |
 | Screenshot               | `PrintWindow(PW_CLIENTONLY \| PW_RENDERFULLCONTENT)` with a `BitBlt` fallback, encoded to PNG through WIC |
 
@@ -95,14 +101,18 @@ Install (`install_family_for_user`):
    name and `(TrueType)` or `(OpenType)` suffix.
 3. Load the files with `AddFontResourceExW` and broadcast `WM_FONTCHANGE`.
 
-If any step fails, written registry values are removed, loaded resources are unloaded and
-files copied by this call are deleted before the error is returned to the UI.
+Existing registry value names are never overwritten: a conflicting value gets a numeric
+suffix, and a value already pointing at the same file is left alone. If any step fails,
+only the registry values written, resources loaded and files copied by this call are rolled
+back before the error is returned to the UI; earlier installs stay untouched.
 
 Uninstall (`uninstall_family_for_user`) refuses anything that is not a per-user family. It
 unloads the session font resources with `RemoveFontResourceExW` **before** deleting the
 matching registry values (deleting the registry first lets Windows reload the per-user table
 and the faces stay visible to DirectWrite until later), then deletes the files and
-broadcasts `WM_FONTCHANGE`. Files that cannot be deleted are reported by name.
+broadcasts `WM_FONTCHANGE`. Registry values are matched by full path or bare file name;
+registry open/delete failures and files that cannot be deleted are reported instead of
+claiming success.
 
 ## Settings
 
@@ -115,15 +125,19 @@ three sections:
 - `[favorites]` — one `key=s:<name>` or `key=f:<name>` line per favorite.
 
 Unknown keys and malformed lines are ignored, and a missing or unreadable file falls back
-to defaults. The file is written on close and whenever an action changes it. Screenshot
-runs never save settings; `--dark`, `--light`, `--english` and `--spanish` apply to one
-launch only.
+to defaults. `preview_text` is stored as a quoted, escaped value so outer spaces, quotes and
+line breaks survive a round trip; legacy unquoted values still load trimmed. The file is
+written to a temporary file next to it and swapped into place with `MoveFileExW` so a crash
+cannot leave a half-written file. It is saved on close and whenever an action changes it.
+Screenshot runs never save settings; `--dark`, `--light`, `--english` and `--spanish` apply
+to one launch only.
 
 ## Tests and smoke check
 
 One CTest target, `ut_core`, links the core sources and checks UTF-8 and path helpers,
-localization, source expansion, per-user path rules, registry value naming, CSS output and
-settings round-trips. CI builds Release, runs the tests, launches the app with
+localization, source expansion and scan cancellation, per-user install/uninstall against a
+scratch folder and test registry subkey (including rollback), CSS output and settings
+round-trips. CI builds Release, runs the tests, launches the app with
 `--screenshot` and checks that it exits cleanly and writes a PNG.
 
 ## Build

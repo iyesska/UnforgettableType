@@ -170,7 +170,6 @@ constexpr Entry kEntries[] = {
     { L"This app cannot restore the files after deleting them.", L"Esta aplicación no puede restaurar los archivos después de eliminarlos." },
     { L"The sample text appears in every specimen.", L"El texto de muestra aparece en cada espécimen." },
     { L"Enter sample text.", L"Escribe un texto de muestra." },
-    { L"Edit sample text", L"Editar texto de muestra" },
     { L"Theme", L"Tema" },
     { L"System", L"Sistema" },
     { L"Dark", L"Oscuro" },

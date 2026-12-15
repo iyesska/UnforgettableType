@@ -20,6 +20,7 @@ target_compile_definitions(ut_tests PRIVATE
     WIN32_LEAN_AND_MEAN
     WINVER=0x0A00
     _WIN32_WINNT=0x0A00
+    UT_ASSETS_DIR=L"${CMAKE_SOURCE_DIR}/assets/fonts"
 )
 
 target_compile_options(ut_tests PRIVATE

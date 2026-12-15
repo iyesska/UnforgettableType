@@ -96,6 +96,8 @@ void MainWindow::Layout() {
 
     list_scroll_ = std::clamp(list_scroll_, 0, MaxListScroll());
     BuildDetailLayout();
+    PositionSearchEdit();
+    UpdateSearchEditVisibility();
     InvalidateAll();
 }
 

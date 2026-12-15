@@ -1,6 +1,7 @@
 #pragma once
 
 #include <dwrite.h>
+#include <wrl/client.h>
 
 #include <string>
 #include <vector>
@@ -56,6 +57,9 @@ struct FontLibrary {
     std::vector<FontFamily> families;
     std::vector<std::wstring> loaded_files;
     std::vector<std::wstring> rejected_files;
+    /// Collections built on the scan worker so the UI thread only adopts them.
+    Microsoft::WRL::ComPtr<IDWriteFontCollection> system_collection;
+    Microsoft::WRL::ComPtr<IDWriteFontCollection> loose_collection;
 };
 
 /// Stable identity for favorites and selection that survives rescans.

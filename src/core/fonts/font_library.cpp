@@ -179,12 +179,15 @@ void fill_metadata(IDWriteFont* font, std::wstring_view locale, std::wstring_vie
 
 void enumerate_collection(IDWriteFontCollection* collection, FontSource source,
                           std::wstring_view locale, std::wstring_view ui_locale,
-                          FontLibrary& library) {
+                          FontLibrary& library, const CancelCheck& cancelled) {
     if (collection == nullptr) {
         return;
     }
     const UINT32 family_count = collection->GetFontFamilyCount();
     for (UINT32 family_index = 0; family_index < family_count; ++family_index) {
+        if (cancelled && cancelled()) {
+            return;
+        }
         ComPtr<IDWriteFontFamily> dw_family;
         if (FAILED(collection->GetFontFamily(family_index, &dw_family)) || !dw_family) {
             continue;
@@ -205,6 +208,9 @@ void enumerate_collection(IDWriteFontCollection* collection, FontSource source,
         std::set<std::wstring> seen_faces;
         const UINT32 font_count = dw_family->GetFontCount();
         for (UINT32 font_index = 0; font_index < font_count; ++font_index) {
+            if (cancelled && cancelled()) {
+                return;
+            }
             ComPtr<IDWriteFont> dw_font;
             if (FAILED(dw_family->GetFont(font_index, &dw_font)) || !dw_font) {
                 continue;
@@ -307,8 +313,11 @@ std::wstring family_key(const FontFamily& family) {
            lowercase(family.name);
 }
 
-FontLibrary build_font_library(const ScanRequest& request) {
+FontLibrary build_font_library(const ScanRequest& request, const CancelCheck& cancelled) {
     FontLibrary library;
+    if (cancelled && cancelled()) {
+        return library;
+    }
     // Prefer the interface language for names, then the user's Windows locale, then English.
     const std::wstring locale = request.language == Language::Spanish ? L"es-es" : L"en-us";
     const std::wstring ui_locale = user_locale_name();
@@ -324,16 +333,28 @@ FontLibrary build_font_library(const ScanRequest& request) {
     if (SUCCEEDED(factory->GetSystemFontCollection(&system_collection, FALSE)) &&
         system_collection) {
         enumerate_collection(system_collection.Get(), FontSource::System, locale, ui_locale,
-                             library);
+                             library, cancelled);
+        if (cancelled && cancelled()) {
+            return FontLibrary{};
+        }
+        library.system_collection = system_collection;
     }
 
-    const std::vector<std::wstring> loose_files = expand_font_sources(request.loose_sources);
+    const std::vector<std::wstring> loose_files =
+        expand_font_sources(request.loose_sources, cancelled);
+    if (cancelled && cancelled()) {
+        return FontLibrary{};
+    }
     if (!loose_files.empty()) {
         ComPtr<IDWriteFontCollection> file_collection;
         if (create_file_collection(factory.Get(), loose_files, file_collection,
-                                   &library.rejected_files)) {
+                                   &library.rejected_files, cancelled)) {
             enumerate_collection(file_collection.Get(), FontSource::File, locale, ui_locale,
-                                 library);
+                                 library, cancelled);
+            if (cancelled && cancelled()) {
+                return FontLibrary{};
+            }
+            library.loose_collection = file_collection;
             for (const std::wstring& file : loose_files) {
                 const bool rejected =
                     std::any_of(library.rejected_files.begin(), library.rejected_files.end(),
@@ -342,9 +363,14 @@ FontLibrary build_font_library(const ScanRequest& request) {
                     library.loaded_files.push_back(file);
                 }
             }
+        } else if (cancelled && cancelled()) {
+            return FontLibrary{};
         } else {
             library.rejected_files = loose_files;
         }
+    }
+    if (cancelled && cancelled()) {
+        return FontLibrary{};
     }
 
     std::stable_sort(library.families.begin(), library.families.end(),

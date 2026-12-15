@@ -61,8 +61,9 @@ public:
     [[nodiscard]] IDWriteFactory* dwrite_factory() const noexcept;
     [[nodiscard]] IDWriteFontCollection* font_collection() const noexcept;
     [[nodiscard]] IDWriteFontCollection* system_collection() const noexcept;
-    /// Re-reads the installed font collection, for example after installing or removing a font.
-    void RefreshSystemCollection();
+    /// Adopts the installed-font collection built on the scan worker. The UI thread never
+    /// enumerates system fonts itself.
+    void SetSystemCollection(Microsoft::WRL::ComPtr<IDWriteFontCollection> collection);
 
     ID2D1SolidColorBrush* brush(D2D1_COLOR_F color);
     IDWriteTextFormat* text_format(float size, DWRITE_FONT_WEIGHT weight,
@@ -109,9 +110,6 @@ public:
     /// True when the face has a glyph for at least one visible character in text.
     [[nodiscard]] bool specimen_covers_any(std::wstring_view text,
                                            const SpecimenStyle& style) const;
-    /// Builds a collection for loose font files so they can be previewed without installing.
-    [[nodiscard]] Microsoft::WRL::ComPtr<IDWriteFontCollection>
-    build_file_collection(const std::vector<std::wstring>& files) const;
 
     [[nodiscard]] ID2D1Bitmap* mark_bitmap(bool light_theme) const noexcept;
     [[nodiscard]] std::uint64_t target_generation() const noexcept;

@@ -120,7 +120,6 @@ bool Renderer::Initialize(HWND window, std::wstring& error) {
         error = core::tr(L"The Direct2D render target could not be created.");
         return false;
     }
-    RefreshSystemCollection();
     load_marks();
     error.clear();
     return true;
@@ -146,17 +145,8 @@ void Renderer::Shutdown() {
     window_ = nullptr;
 }
 
-void Renderer::RefreshSystemCollection() {
-    ComPtr<IDWriteFactory> factory;
-    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                   reinterpret_cast<IUnknown**>(factory.GetAddressOf()))) ||
-        !factory) {
-        return;
-    }
-    ComPtr<IDWriteFontCollection> collection;
-    if (SUCCEEDED(factory->GetSystemFontCollection(&collection, FALSE)) && collection) {
-        system_collection_ = std::move(collection);
-    }
+void Renderer::SetSystemCollection(ComPtr<IDWriteFontCollection> collection) {
+    system_collection_ = std::move(collection);
 }
 
 bool Renderer::load_fonts(std::wstring& error) {
@@ -634,13 +624,6 @@ float Renderer::measure_specimen_height(std::wstring_view text, float max_width,
         return 0.0f;
     }
     return metrics.height;
-}
-
-ComPtr<IDWriteFontCollection> Renderer::build_file_collection(
-    const std::vector<std::wstring>& files) const {
-    ComPtr<IDWriteFontCollection> collection;
-    core::create_file_collection(dwrite_factory_.Get(), files, collection);
-    return collection;
 }
 
 ID2D1Bitmap* Renderer::mark_bitmap(bool light_theme) const noexcept {

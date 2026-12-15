@@ -27,8 +27,11 @@ bool has_font_extension(std::wstring_view path) {
 }
 
 void collect_directory(const std::filesystem::path& directory, int depth,
-                       std::vector<std::wstring>& collected) {
+                       std::vector<std::wstring>& collected, const CancelCheck& cancelled) {
     if (depth > kMaxScanDepth || collected.size() >= kMaxScannedFiles) {
+        return;
+    }
+    if (cancelled && cancelled()) {
         return;
     }
     std::error_code error;
@@ -42,6 +45,9 @@ void collect_directory(const std::filesystem::path& directory, int depth,
     for (const auto& entry : iterator) {
         if (collected.size() + fonts.size() >= kMaxScannedFiles) {
             break;
+        }
+        if (cancelled && cancelled()) {
+            return;
         }
         std::error_code status_error;
         const bool is_directory = entry.is_directory(status_error);
@@ -74,7 +80,10 @@ void collect_directory(const std::filesystem::path& directory, int depth,
         if (collected.size() >= kMaxScannedFiles) {
             break;
         }
-        collect_directory(child, depth + 1, collected);
+        if (cancelled && cancelled()) {
+            return;
+        }
+        collect_directory(child, depth + 1, collected, cancelled);
     }
 }
 
@@ -157,9 +166,13 @@ bool is_user_font_path(std::wstring_view path) {
     return is_inside_directory(path, per_user_fonts_dir());
 }
 
-std::vector<std::wstring> expand_font_sources(const std::vector<std::wstring>& sources) {
+std::vector<std::wstring> expand_font_sources(const std::vector<std::wstring>& sources,
+                                              const CancelCheck& cancelled) {
     std::vector<std::wstring> collected;
     for (const std::wstring& source : sources) {
+        if (cancelled && cancelled()) {
+            return {};
+        }
         const std::wstring path = canonical_path(source);
         if (path.empty()) {
             continue;
@@ -169,13 +182,16 @@ std::vector<std::wstring> expand_font_sources(const std::vector<std::wstring>& s
             continue;
         }
         if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            collect_directory(std::filesystem::path(path), 0, collected);
+            collect_directory(std::filesystem::path(path), 0, collected, cancelled);
         } else if (has_font_extension(path)) {
             collected.push_back(path);
         }
         if (collected.size() >= kMaxScannedFiles) {
             break;
         }
+    }
+    if (cancelled && cancelled()) {
+        return {};
     }
 
     std::vector<std::wstring> unique;

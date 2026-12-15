@@ -15,6 +15,7 @@ void FontLoader::Start(HWND window, UINT ready_message) {
         window_ = window;
         message_ = ready_message;
         stopping_ = false;
+        cancel_flag_.store(false);
         has_pending_ = false;
         has_result_ = false;
     }
@@ -25,6 +26,7 @@ void FontLoader::Stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stopping_ = true;
+        cancel_flag_.store(true);
     }
     changed_.notify_all();
     if (thread_.joinable()) {
@@ -43,6 +45,8 @@ void FontLoader::Request(ScanRequest request, std::uint64_t generation) {
         pending_ = std::move(request);
         pending_generation_ = generation;
         has_pending_ = true;
+        // The newest request wins: ask the worker to abandon whatever it is scanning now.
+        cancel_flag_.store(true);
     }
     changed_.notify_one();
 }
@@ -73,9 +77,11 @@ void FontLoader::Run() {
             pending_ = ScanRequest{};
             generation = pending_generation_;
             has_pending_ = false;
+            cancel_flag_.store(false);
         }
 
-        FontLibrary library = build_font_library(request);
+        FontLibrary library = build_font_library(
+            request, [this] { return cancel_flag_.load(); });
 
         HWND window = nullptr;
         UINT message = 0;
@@ -83,6 +89,10 @@ void FontLoader::Run() {
             std::lock_guard<std::mutex> lock(mutex_);
             if (stopping_) {
                 return;
+            }
+            if (cancel_flag_.load()) {
+                // Superseded by a newer request; drop this partial result and scan the newest.
+                continue;
             }
             result_ = std::move(library);
             result_generation_ = generation;

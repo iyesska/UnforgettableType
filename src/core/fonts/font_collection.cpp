@@ -76,9 +76,13 @@ std::wstring font_file_path(IDWriteFontFile* file) {
 }
 
 bool create_file_collection(IDWriteFactory* factory, const std::vector<std::wstring>& files,
-                            ComPtr<IDWriteFontCollection>& out, std::vector<std::wstring>* rejected) {
+                            ComPtr<IDWriteFontCollection>& out, std::vector<std::wstring>* rejected,
+                            const CancelCheck& cancelled) {
     out.Reset();
     if (factory == nullptr || files.empty()) {
+        return false;
+    }
+    if (cancelled && cancelled()) {
         return false;
     }
     ComPtr<IDWriteFactory5> factory5;
@@ -98,6 +102,10 @@ bool create_file_collection(IDWriteFactory* factory, const std::vector<std::wstr
 
     std::size_t added = 0;
     for (const std::wstring& path : files) {
+        if (cancelled && cancelled()) {
+            out.Reset();
+            return false;
+        }
         ComPtr<IDWriteFontFile> font_file;
         const HRESULT reference_result =
             factory->CreateFontFileReference(path.c_str(), nullptr, &font_file);
@@ -116,6 +124,9 @@ bool create_file_collection(IDWriteFactory* factory, const std::vector<std::wstr
 
     ComPtr<IDWriteFontSet> font_set;
     if (FAILED(builder->CreateFontSet(&font_set)) || !font_set) {
+        return false;
+    }
+    if (cancelled && cancelled()) {
         return false;
     }
     ComPtr<IDWriteFontCollection1> collection1;

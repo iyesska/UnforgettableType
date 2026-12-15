@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -36,6 +37,8 @@ private:
     std::thread thread_;
     std::mutex mutex_;
     std::condition_variable changed_;
+    /// Checked by the worker between files and folders. Set by Stop() and by a newer Request().
+    std::atomic<bool> cancel_flag_{ false };
     bool stopping_ = false;
     bool has_pending_ = false;
     ScanRequest pending_;

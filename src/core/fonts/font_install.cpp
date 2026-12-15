@@ -77,8 +77,8 @@ bool files_equal(const std::wstring& left, const std::wstring& right) {
     return equal;
 }
 
-/// Picks a destination file name in the per-user fonts folder. Reuses an identical file
-/// that is already there and never overwrites a different one.
+/// Picks a destination file name in the fonts folder. Reuses an identical file that is already
+/// there and never overwrites a different one.
 std::wstring choose_destination(const std::wstring& fonts_dir, const std::wstring& source,
                                 bool& reused) {
     reused = false;
@@ -100,6 +100,62 @@ std::wstring choose_destination(const std::wstring& fonts_dir, const std::wstrin
         }
     }
     return {};
+}
+
+/// True when the registry value exists, whatever its type. When it is a string, data receives
+/// its contents without the terminating null.
+bool registry_value_exists(HKEY key, const std::wstring& name, std::wstring& data) {
+    data.clear();
+    DWORD type = 0;
+    DWORD size = 0;
+    const LSTATUS status = RegQueryValueExW(key, name.c_str(), nullptr, &type, nullptr, &size);
+    if (status == ERROR_FILE_NOT_FOUND) {
+        return false;
+    }
+    if (status != ERROR_SUCCESS) {
+        // Unreadable value: treat as occupied so the caller never overwrites it.
+        data.clear();
+        return true;
+    }
+    if ((type != REG_SZ && type != REG_EXPAND_SZ) || size == 0 || size > 32768) {
+        data.clear();
+        return true;
+    }
+    std::wstring buffer(static_cast<std::size_t>(size) / sizeof(wchar_t), L'\0');
+    DWORD read_size = size;
+    if (RegQueryValueExW(key, name.c_str(), nullptr, &type,
+                         reinterpret_cast<BYTE*>(buffer.data()), &read_size) != ERROR_SUCCESS) {
+        return true;
+    }
+    while (!buffer.empty() && buffer.back() == L'\0') {
+        buffer.pop_back();
+    }
+    data = std::move(buffer);
+    return true;
+}
+
+bool registry_data_matches_file(const std::wstring& data, const std::wstring& file) {
+    const std::wstring trimmed = trim(data);
+    if (trimmed.empty()) {
+        return false;
+    }
+    // Machine fonts store a bare file name; per-user fonts usually store the full path. Accept
+    // both so a value written either way is still recognized as this file.
+    if (trimmed.find_first_of(L"\\/:") == std::wstring::npos) {
+        const std::wstring name = file_name_of(file);
+        return CompareStringOrdinal(trimmed.c_str(), static_cast<int>(trimmed.size()),
+                                    name.c_str(), static_cast<int>(name.size()),
+                                    TRUE) == CSTR_EQUAL;
+    }
+    return same_path(trimmed, file);
+}
+
+std::wstring resolve_fonts_dir(const FontInstallScope& scope) {
+    return scope.fonts_dir.empty() ? per_user_fonts_dir() : canonical_path(scope.fonts_dir);
+}
+
+std::wstring resolve_registry_subkey(const FontInstallScope& scope) {
+    return scope.registry_subkey.empty() ? std::wstring(kFontsRegistrySubkey) : scope.registry_subkey;
 }
 
 } // namespace
@@ -140,6 +196,11 @@ std::vector<std::wstring> unique_family_files(const FontFamily& family) {
 }
 
 bool install_family_for_user(const FontFamily& family, std::wstring& error) {
+    return install_family_for_user(family, FontInstallScope{}, error);
+}
+
+bool install_family_for_user(const FontFamily& family, const FontInstallScope& scope,
+                             std::wstring& error) {
     error.clear();
     if (family.source != FontSource::File) {
         error = tr(L"This font is already installed.");
@@ -151,7 +212,8 @@ bool install_family_for_user(const FontFamily& family, std::wstring& error) {
         return false;
     }
 
-    const std::wstring fonts_dir = per_user_fonts_dir();
+    const std::wstring fonts_dir = resolve_fonts_dir(scope);
+    const std::wstring subkey = resolve_registry_subkey(scope);
     std::error_code directory_error;
     std::filesystem::create_directories(std::filesystem::path(fonts_dir), directory_error);
     if (directory_error) {
@@ -161,7 +223,7 @@ bool install_family_for_user(const FontFamily& family, std::wstring& error) {
     }
 
     HKEY key = nullptr;
-    const LSTATUS open_status = RegCreateKeyExW(HKEY_CURRENT_USER, kFontsRegistrySubkey, 0,
+    const LSTATUS open_status = RegCreateKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0,
                                                 nullptr, 0, KEY_SET_VALUE | KEY_QUERY_VALUE,
                                                 nullptr, &key, nullptr);
     if (open_status != ERROR_SUCCESS || key == nullptr) {
@@ -171,14 +233,19 @@ bool install_family_for_user(const FontFamily& family, std::wstring& error) {
 
     std::vector<std::wstring> created_files;   // files this call copied
     std::vector<std::wstring> touched_files;   // every destination, for AddFontResource
-    std::vector<std::wstring> written_values;  // registry values this call wrote
+    std::vector<std::wstring> loaded_files;    // destinations loaded by this call, for rollback
+    std::vector<std::wstring> written_values;  // registry values created by this call
+    std::set<std::wstring> claimed_values;     // lowercase value names used in this call
+    std::set<std::wstring> registered_files;   // destinations already registered before this call
     bool success = false;
 
+    // Rollback only undoes what this call changed: values that already existed (and files or
+    // resources that belonged to an earlier install) are left exactly as they were.
     const auto rollback = [&] {
         for (const std::wstring& value : written_values) {
             RegDeleteValueW(key, value.c_str());
         }
-        for (const std::wstring& file : touched_files) {
+        for (const std::wstring& file : loaded_files) {
             RemoveFontResourceExW(file.c_str(), 0, nullptr);
         }
         for (const std::wstring& file : created_files) {
@@ -187,7 +254,6 @@ bool install_family_for_user(const FontFamily& family, std::wstring& error) {
     };
 
     do {
-        std::set<std::wstring> value_names;
         for (const FontVariant& variant : family.variants) {
             if (variant.file_path.empty()) {
                 continue;
@@ -214,12 +280,40 @@ bool install_family_for_user(const FontFamily& family, std::wstring& error) {
 
             FontVariant normalized = variant;
             normalized.file_path = destination;
-            std::wstring value_name = font_registry_value_name(normalized, family);
-            for (int suffix = 2; value_names.count(lowercase(value_name)) != 0; ++suffix) {
-                value_name = font_registry_value_name(normalized, family) + L" " +
-                             format_uint(static_cast<std::uint64_t>(suffix));
+            const std::wstring base_name = font_registry_value_name(normalized, family);
+            std::wstring value_name;
+            bool already_registered = false;
+            bool found_name = false;
+            for (int suffix = 1; suffix < 1000; ++suffix) {
+                const std::wstring candidate =
+                    suffix == 1 ? base_name
+                                : base_name + L" " + format_uint(static_cast<std::uint64_t>(suffix));
+                if (claimed_values.count(lowercase(candidate)) != 0) {
+                    continue;
+                }
+                std::wstring existing;
+                if (!registry_value_exists(key, candidate, existing)) {
+                    value_name = candidate;
+                    found_name = true;
+                    break;
+                }
+                if (same_path(existing, destination)) {
+                    value_name = candidate;
+                    already_registered = true;
+                    found_name = true;
+                    break;
+                }
+                // Occupied by a different font: never overwrite someone else's registration.
             }
-            value_names.insert(lowercase(value_name));
+            if (!found_name) {
+                error = tr(L"The font could not be saved.");
+                break;
+            }
+            claimed_values.insert(lowercase(value_name));
+            if (already_registered) {
+                registered_files.insert(lowercase(destination));
+                continue;
+            }
 
             const DWORD bytes = static_cast<DWORD>((destination.size() + 1) * sizeof(wchar_t));
             const LSTATUS set_status =
@@ -229,16 +323,22 @@ bool install_family_for_user(const FontFamily& family, std::wstring& error) {
                 error = registry_error(static_cast<DWORD>(set_status));
                 break;
             }
-            written_values.push_back(std::move(value_name));
+            written_values.push_back(value_name);
         }
         if (!error.empty()) {
             break;
         }
         for (const std::wstring& file : touched_files) {
+            // Already registered by an earlier install: AddFontResourceEx would only bump the
+            // session load count, which a later single uninstall would not fully release.
+            if (registered_files.count(lowercase(file)) != 0) {
+                continue;
+            }
             if (AddFontResourceExW(file.c_str(), 0, nullptr) == 0) {
                 error = tr(L"The font could not be loaded by Windows.");
                 break;
             }
+            loaded_files.push_back(file);
         }
         if (!error.empty()) {
             break;
@@ -256,6 +356,11 @@ bool install_family_for_user(const FontFamily& family, std::wstring& error) {
 }
 
 bool uninstall_family_for_user(const FontFamily& family, std::wstring& error) {
+    return uninstall_family_for_user(family, FontInstallScope{}, error);
+}
+
+bool uninstall_family_for_user(const FontFamily& family, const FontInstallScope& scope,
+                               std::wstring& error) {
     error.clear();
     if (!family.per_user) {
         error = tr(L"Only fonts installed for your account can be removed from this app.");
@@ -266,8 +371,10 @@ bool uninstall_family_for_user(const FontFamily& family, std::wstring& error) {
         error = tr(L"The font could not be removed.");
         return false;
     }
+    const std::wstring fonts_dir = resolve_fonts_dir(scope);
+    const std::wstring subkey = resolve_registry_subkey(scope);
     for (const std::wstring& file : files) {
-        if (!is_user_font_path(file)) {
+        if (!is_inside_directory(file, fonts_dir)) {
             error = tr(L"Only fonts installed for your account can be removed from this app.");
             return false;
         }
@@ -275,8 +382,12 @@ bool uninstall_family_for_user(const FontFamily& family, std::wstring& error) {
 
     HKEY key = nullptr;
     std::vector<std::wstring> registry_values;
-    const LSTATUS open_status = RegOpenKeyExW(HKEY_CURRENT_USER, kFontsRegistrySubkey, 0,
+    const LSTATUS open_status = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0,
                                               KEY_QUERY_VALUE | KEY_SET_VALUE, &key);
+    if (open_status != ERROR_SUCCESS && open_status != ERROR_FILE_NOT_FOUND) {
+        error = registry_error(static_cast<DWORD>(open_status));
+        return false;
+    }
     if (open_status == ERROR_SUCCESS && key != nullptr) {
         for (DWORD index = 0;; ++index) {
             wchar_t name[512] = {};
@@ -306,11 +417,10 @@ bool uninstall_family_for_user(const FontFamily& family, std::wstring& error) {
             while (!data.empty() && data.back() == L'\0') {
                 data.pop_back();
             }
-            const bool matches = std::any_of(files.begin(), files.end(),
-                                             [&](const std::wstring& file) {
-                                                 return same_path(data, file);
-                                             });
-            if (matches) {
+            if (std::any_of(files.begin(), files.end(),
+                            [&](const std::wstring& file) {
+                                return registry_data_matches_file(data, file);
+                            })) {
                 registry_values.emplace_back(name);
             }
         }
@@ -324,9 +434,15 @@ bool uninstall_family_for_user(const FontFamily& family, std::wstring& error) {
         RemoveFontResourceExW(file.c_str(), 0, nullptr);
     }
 
+    bool registry_failed = false;
+    DWORD registry_failure_code = 0;
     if (key != nullptr) {
         for (const std::wstring& value : registry_values) {
-            RegDeleteValueW(key, value.c_str());
+            const LSTATUS status = RegDeleteValueW(key, value.c_str());
+            if (status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND && !registry_failed) {
+                registry_failed = true;
+                registry_failure_code = static_cast<DWORD>(status);
+            }
         }
         RegCloseKey(key);
     }
@@ -344,8 +460,17 @@ bool uninstall_family_for_user(const FontFamily& family, std::wstring& error) {
         }
     }
     broadcast_font_change();
-    if (!failures.empty()) {
-        error = tr(L"Some font files could not be deleted: {}", { failures });
+    if (registry_failed || !failures.empty()) {
+        error.clear();
+        if (registry_failed) {
+            error = registry_error(registry_failure_code);
+        }
+        if (!failures.empty()) {
+            if (!error.empty()) {
+                error += L" ";
+            }
+            error += tr(L"Some font files could not be deleted: {}", { failures });
+        }
         return false;
     }
     return true;

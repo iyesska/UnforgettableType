@@ -2,6 +2,32 @@
 
 Notable changes to Unforgettable Type. Versions follow semantic versioning.
 
+## Unreleased
+
+### Fixed
+
+- Font scan now builds the installed and loose DirectWrite collections on the worker thread
+  and returns them with the library, so the UI thread never enumerates fonts or builds
+  collections.
+- Cancelling or superseding a scan stops the worker cooperatively while walking folders and
+  enumerating families instead of only discarding the finished result.
+- Per-user install rollback only removes registry values, loaded resources and files created
+  by the failed call, and never overwrites an existing registry value; uninstall now reports
+  registry failures and matches values that store a bare file name.
+- Copy CSS fixes UNC and extended-length paths, emits `font-stretch`, keeps installed
+  families and `.ttc`/`.otc` collections `local()`-only, and sanitizes CSS comments and
+  quoted strings.
+- The search field is now a themed native Windows edit control with a localized cue banner,
+  restoring native selection, clipboard, IME and autocomplete behavior while keeping the
+  window shortcuts.
+- `settings.ini` writes atomically through a temporary file, and `preview_text` preserves
+  leading/trailing spaces, quotes, backslashes and line breaks across a round trip.
+
+### Changed
+
+- New **Ut** logo across the application icon, title bar mark (dark ink on light theme,
+  white and silver on dark theme), README and documentation screenshots.
+
 ## 0.1.0 - 2026-12-15
 
 First public build. A native font manager and type specimen for Windows.

@@ -14,6 +14,8 @@
 #include <iostream>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -45,6 +47,62 @@ void touch_file(const std::filesystem::path& path, const char* contents = "x") {
     std::filesystem::create_directories(path.parent_path(), error);
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file << contents;
+}
+
+bool registry_get(HKEY root, const std::wstring& subkey, const std::wstring& name,
+                  std::wstring& data) {
+    data.clear();
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey.c_str(), 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS ||
+        key == nullptr) {
+        return false;
+    }
+    DWORD type = 0;
+    DWORD size = 0;
+    bool found =
+        RegQueryValueExW(key, name.c_str(), nullptr, &type, nullptr, &size) == ERROR_SUCCESS;
+    if (found && (type == REG_SZ || type == REG_EXPAND_SZ) && size > 0) {
+        std::wstring buffer(static_cast<std::size_t>(size) / sizeof(wchar_t), L'\0');
+        DWORD read = size;
+        if (RegQueryValueExW(key, name.c_str(), nullptr, &type,
+                             reinterpret_cast<BYTE*>(buffer.data()), &read) == ERROR_SUCCESS) {
+            while (!buffer.empty() && buffer.back() == L'\0') {
+                buffer.pop_back();
+            }
+            data = std::move(buffer);
+        } else {
+            found = false;
+        }
+    }
+    RegCloseKey(key);
+    return found;
+}
+
+void registry_set(HKEY root, const std::wstring& subkey, const std::wstring& name,
+                  const std::wstring& data) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(root, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key,
+                        nullptr) != ERROR_SUCCESS ||
+        key == nullptr) {
+        return;
+    }
+    const DWORD bytes = static_cast<DWORD>((data.size() + 1) * sizeof(wchar_t));
+    RegSetValueExW(key, name.c_str(), 0, REG_SZ, reinterpret_cast<const BYTE*>(data.c_str()),
+                   bytes);
+    RegCloseKey(key);
+}
+
+std::size_t registry_value_count(HKEY root, const std::wstring& subkey) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey.c_str(), 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS ||
+        key == nullptr) {
+        return 0;
+    }
+    DWORD values = 0;
+    RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &values, nullptr,
+                     nullptr, nullptr, nullptr);
+    RegCloseKey(key);
+    return static_cast<std::size_t>(values);
 }
 
 void test_utf8_and_format() {
@@ -156,6 +214,18 @@ void test_font_files() {
     CHECK(!has_hidden);
     CHECK(expand_font_sources({ (scratch / L"notes.txt").wstring() }).empty());
 
+    // A cancelled scan stops before touching the next source and yields no result.
+    CHECK(expand_font_sources({ scratch.wstring() }, [] { return true; }).empty());
+    bool cancel_armed = false;
+    const std::vector<std::wstring> cancelled = expand_font_sources(
+        { (scratch / L"a.otf").wstring(), (scratch / L"b.ttf").wstring() },
+        [&] {
+            const bool stop = cancel_armed;
+            cancel_armed = true;
+            return stop;
+        });
+    CHECK(cancelled.empty());
+
     std::error_code error;
     std::filesystem::remove_all(scratch, error);
 }
@@ -166,6 +236,14 @@ void test_font_css() {
     CHECK(css_quote(L"Say \"hi\"") == L"\"Say \\\"hi\\\"\"");
     CHECK(css_url_from_path(L"C:\\Fonts\\My Font.otf") ==
           L"file:///C:/Fonts/My%20Font.otf");
+    CHECK(css_url_from_path(L"\\\\server\\share\\My Fonts\\A.ttf") ==
+          L"file://server/share/My%20Fonts/A.ttf");
+    CHECK(css_url_from_path(L"\\\\?\\C:\\Fonts\\A.ttf") == L"file:///C:/Fonts/A.ttf");
+    CHECK(css_url_from_path(L"\\\\?\\UNC\\server\\share\\A.ttf") ==
+          L"file://server/share/A.ttf");
+    CHECK(css_url_from_path(L"C:\\Fuentes\\A\u00F1o.ttf") ==
+          L"file:///C:/Fuentes/A%C3%B1o.ttf");
+    CHECK(css_quote(L"a\nb") == L"\"a\\a b\"");
     CHECK(css_font_format(L"Regular.otf") == L"opentype");
     CHECK(css_font_format(L"Regular.OTF") == L"opentype");
     CHECK(css_font_format(L"Regular.ttf") == L"truetype");
@@ -173,9 +251,19 @@ void test_font_css() {
     CHECK(css_font_style(DWRITE_FONT_STYLE_ITALIC) == L"italic");
     CHECK(css_font_style(DWRITE_FONT_STYLE_OBLIQUE) == L"oblique");
     CHECK(css_font_style(DWRITE_FONT_STYLE_NORMAL) == L"normal");
+    CHECK(css_font_stretch(DWRITE_FONT_STRETCH_ULTRA_CONDENSED) == L"ultra-condensed");
+    CHECK(css_font_stretch(DWRITE_FONT_STRETCH_EXTRA_CONDENSED) == L"extra-condensed");
+    CHECK(css_font_stretch(DWRITE_FONT_STRETCH_CONDENSED) == L"condensed");
+    CHECK(css_font_stretch(DWRITE_FONT_STRETCH_SEMI_CONDENSED) == L"semi-condensed");
+    CHECK(css_font_stretch(DWRITE_FONT_STRETCH_NORMAL) == L"normal");
+    CHECK(css_font_stretch(DWRITE_FONT_STRETCH_SEMI_EXPANDED) == L"semi-expanded");
+    CHECK(css_font_stretch(DWRITE_FONT_STRETCH_EXPANDED) == L"expanded");
+    CHECK(css_font_stretch(DWRITE_FONT_STRETCH_EXTRA_EXPANDED) == L"extra-expanded");
+    CHECK(css_font_stretch(DWRITE_FONT_STRETCH_ULTRA_EXPANDED) == L"ultra-expanded");
 
     FontFamily family;
     family.name = L"Manrope";
+    family.source = FontSource::File;
     FontVariant regular;
     regular.face_name = L"Regular";
     regular.full_name = L"Manrope Regular";
@@ -203,8 +291,40 @@ void test_font_css() {
     CHECK(css.find(L"font-weight: 700;") != std::wstring::npos);
     CHECK(css.find(L"format(\"opentype\");") != std::wstring::npos);
     CHECK(css.find(L"font-style: normal;") != std::wstring::npos);
+    CHECK(css.find(L"  font-stretch: normal;") != std::wstring::npos);
     CHECK(css.find(L"  font-display: swap;") != std::wstring::npos);
     CHECK(css.find(L".specimen {\n  font-family: \"Manrope\", sans-serif;\n}") !=
+          std::wstring::npos);
+
+    // Installed families resolve by local name only: a file:/// URL into C:\Windows\Fonts is
+    // not a usable web source.
+    FontFamily installed = family;
+    installed.name = L"Installed Only";
+    installed.source = FontSource::System;
+    installed.variants[0].file_path = L"C:\\Windows\\Fonts\\Manrope-Regular.ttf";
+    const std::wstring installed_css = build_font_css(installed);
+    CHECK(installed_css.find(L"url(") == std::wstring::npos);
+    CHECK(installed_css.find(L"src: local(\"Manrope-Regular\");") != std::wstring::npos);
+
+    // Collections cannot be loaded through @font-face url(), and names/comments must not be
+    // able to break out of the generated CSS.
+    FontFamily collection_family;
+    collection_family.name = L"Evil */ Family\nName";
+    collection_family.source = FontSource::File;
+    FontVariant collection_face;
+    collection_face.face_name = L"Regular";
+    collection_face.full_name = L"Evil /* Bold";
+    collection_face.postscript_name = L"Evil-Bold";
+    collection_face.stretch = DWRITE_FONT_STRETCH_CONDENSED;
+    collection_face.file_path = L"\\\\server\\share\\Evil Bold.ttc";
+    collection_family.variants.push_back(collection_face);
+    const std::wstring collection_css = build_font_css(collection_family);
+    CHECK(collection_css.find(L"url(") == std::wstring::npos);
+    CHECK(collection_css.find(L"src: local(\"Evil-Bold\");") != std::wstring::npos);
+    CHECK(collection_css.find(L"font-stretch: condensed;") != std::wstring::npos);
+    CHECK(collection_css.starts_with(L"/* Evil *\\/ Family Name \u00B7 1 style */\n"));
+    CHECK(collection_css.find(L"  /* Evil /* Bold */\n") != std::wstring::npos);
+    CHECK(collection_css.find(L"font-family: \"Evil */ Family\\a Name\";") !=
           std::wstring::npos);
 
     FontFamily local_only;
@@ -264,6 +384,227 @@ void test_font_install_helpers() {
     CHECK(!error.empty());
 }
 
+void test_font_install_flow() {
+    using namespace ut::core;
+    const std::filesystem::path scratch = make_scratch_directory();
+    const std::filesystem::path source_dir = scratch / L"Source";
+    const std::filesystem::path fonts_dir = scratch / L"Fonts";
+    std::error_code error;
+    std::filesystem::create_directories(source_dir, error);
+
+    const std::filesystem::path manrope =
+        std::filesystem::path(UT_ASSETS_DIR) / L"Manrope-Regular.ttf";
+    CHECK(std::filesystem::exists(manrope));
+    const std::filesystem::path font_a = source_dir / L"TestSans-Regular.ttf";
+    const std::filesystem::path font_b = source_dir / L"TestSans-Bold.ttf";
+    std::filesystem::copy_file(manrope, font_a, std::filesystem::copy_options::overwrite_existing,
+                               error);
+    CHECK(!error);
+    std::filesystem::copy_file(manrope, font_b, std::filesystem::copy_options::overwrite_existing,
+                               error);
+    CHECK(!error);
+
+    const std::wstring subkey =
+        L"Software\\UnforgettableType\\Tests\\fonts-" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring missing_subkey = subkey + L"-missing";
+    RegDeleteTreeW(HKEY_CURRENT_USER, subkey.c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, missing_subkey.c_str());
+    const FontInstallScope scope{ fonts_dir.wstring(), subkey };
+
+    const auto make_family = [](std::wstring name,
+                                std::vector<std::pair<std::wstring, std::wstring>> variants) {
+        FontFamily family;
+        family.name = std::move(name);
+        family.source = FontSource::File;
+        for (auto& [full_name, path] : variants) {
+            FontVariant variant;
+            variant.face_name = L"Regular";
+            variant.full_name = full_name;
+            variant.file_path = path;
+            family.variants.push_back(std::move(variant));
+        }
+        return family;
+    };
+
+    // Install copies the file, registers it, and a second install is idempotent; one uninstall
+    // then removes both the file and the registry value.
+    {
+        FontFamily family = make_family(
+            L"UT Flow Sans", { { L"UT Flow Sans Regular", font_a.wstring() } });
+        std::wstring install_error;
+        CHECK(install_family_for_user(family, scope, install_error));
+        CHECK(install_error.empty());
+        const std::wstring destination = (fonts_dir / L"TestSans-Regular.ttf").wstring();
+        CHECK(std::filesystem::exists(destination));
+        std::wstring data;
+        CHECK(registry_get(HKEY_CURRENT_USER, subkey, L"UT Flow Sans Regular (TrueType)", data));
+        CHECK(same_path(data, destination));
+
+        CHECK(install_family_for_user(family, scope, install_error));
+        CHECK(install_error.empty());
+        CHECK(registry_value_count(HKEY_CURRENT_USER, subkey) == 1);
+
+        FontFamily installed = family;
+        installed.source = FontSource::System;
+        installed.per_user = true;
+        installed.variants[0].file_path = destination;
+        CHECK(uninstall_family_for_user(installed, scope, install_error));
+        CHECK(install_error.empty());
+        CHECK(!std::filesystem::exists(destination));
+        CHECK(registry_value_count(HKEY_CURRENT_USER, subkey) == 0);
+    }
+
+    // A failure half way through (missing second file) rolls back the copied file, the registry
+    // value and the loaded resource.
+    {
+        FontFamily broken = make_family(
+            L"UT Rollback Sans",
+            { { L"UT Rollback Sans Regular", font_a.wstring() },
+              { L"UT Rollback Sans Bold", (source_dir / L"Missing-Bold.ttf").wstring() } });
+        std::wstring install_error;
+        CHECK(!install_family_for_user(broken, scope, install_error));
+        CHECK(!install_error.empty());
+        CHECK(!std::filesystem::exists(fonts_dir / L"TestSans-Regular.ttf"));
+        CHECK(registry_value_count(HKEY_CURRENT_USER, subkey) == 0);
+        CHECK(std::filesystem::exists(font_a));
+    }
+
+    // A pre-existing registry value with the same display name is never overwritten or deleted
+    // by a failed install: the new value gets a suffix and rollback removes only that suffix.
+    {
+        const std::wstring existing_data = L"C:\\Existing\\Protected.ttf";
+        registry_set(HKEY_CURRENT_USER, subkey, L"UT Protected Regular (TrueType)", existing_data);
+        FontFamily broken = make_family(
+            L"UT Protected",
+            { { L"UT Protected Regular", font_a.wstring() },
+              { L"UT Protected Bold", (source_dir / L"Missing-Bold.ttf").wstring() } });
+        std::wstring install_error;
+        CHECK(!install_family_for_user(broken, scope, install_error));
+        std::wstring data;
+        CHECK(registry_get(HKEY_CURRENT_USER, subkey, L"UT Protected Regular (TrueType)", data));
+        CHECK(data == existing_data);
+        CHECK(!registry_get(HKEY_CURRENT_USER, subkey, L"UT Protected Regular (TrueType) 2", data));
+        CHECK(registry_value_count(HKEY_CURRENT_USER, subkey) == 1);
+        CHECK(!std::filesystem::exists(fonts_dir / L"TestSans-Regular.ttf"));
+        RegDeleteTreeW(HKEY_CURRENT_USER, subkey.c_str());
+    }
+
+    // A failed re-install of an already installed family leaves the working install untouched.
+    {
+        FontFamily working =
+            make_family(L"UT Working", { { L"UT Working Regular", font_a.wstring() } });
+        std::wstring install_error;
+        CHECK(install_family_for_user(working, scope, install_error));
+        const std::wstring destination = (fonts_dir / L"TestSans-Regular.ttf").wstring();
+        CHECK(std::filesystem::exists(destination));
+
+        FontFamily broken_reinstall = make_family(
+            L"UT Working",
+            { { L"UT Working Regular", font_a.wstring() },
+              { L"UT Working Bold", (source_dir / L"Missing-Bold.ttf").wstring() } });
+        CHECK(!install_family_for_user(broken_reinstall, scope, install_error));
+        CHECK(!install_error.empty());
+        CHECK(std::filesystem::exists(destination));
+        std::wstring data;
+        CHECK(registry_get(HKEY_CURRENT_USER, subkey, L"UT Working Regular (TrueType)", data));
+        CHECK(same_path(data, destination));
+
+        FontFamily installed = working;
+        installed.source = FontSource::System;
+        installed.per_user = true;
+        installed.variants[0].file_path = destination;
+        CHECK(uninstall_family_for_user(installed, scope, install_error));
+        CHECK(!std::filesystem::exists(destination));
+        CHECK(registry_value_count(HKEY_CURRENT_USER, subkey) == 0);
+    }
+
+    // Two faces that map to the same display name get distinct registry value names.
+    {
+        FontFamily duplicate = make_family(
+            L"UT Dup", { { L"UT Dup", font_a.wstring() }, { L"UT Dup", font_b.wstring() } });
+        std::wstring install_error;
+        CHECK(install_family_for_user(duplicate, scope, install_error));
+        std::wstring data;
+        CHECK(registry_get(HKEY_CURRENT_USER, subkey, L"UT Dup (TrueType)", data));
+        CHECK(same_path(data, (fonts_dir / L"TestSans-Regular.ttf").wstring()));
+        CHECK(registry_get(HKEY_CURRENT_USER, subkey, L"UT Dup (TrueType) 2", data));
+        CHECK(same_path(data, (fonts_dir / L"TestSans-Bold.ttf").wstring()));
+
+        FontFamily installed = duplicate;
+        installed.source = FontSource::System;
+        installed.per_user = true;
+        installed.variants[0].file_path = (fonts_dir / L"TestSans-Regular.ttf").wstring();
+        installed.variants[1].file_path = (fonts_dir / L"TestSans-Bold.ttf").wstring();
+        CHECK(uninstall_family_for_user(installed, scope, install_error));
+        CHECK(install_error.empty());
+        CHECK(!std::filesystem::exists(fonts_dir / L"TestSans-Regular.ttf"));
+        CHECK(!std::filesystem::exists(fonts_dir / L"TestSans-Bold.ttf"));
+        CHECK(registry_value_count(HKEY_CURRENT_USER, subkey) == 0);
+    }
+
+    // Uninstall recognizes registry values that store only the file name, not the full path.
+    {
+        const std::wstring bare_name = L"UT Bare-Regular.ttf";
+        touch_file(fonts_dir / bare_name, "not a real font");
+        registry_set(HKEY_CURRENT_USER, subkey, L"UT Bare Regular (TrueType)", bare_name);
+        FontFamily bare;
+        bare.name = L"UT Bare";
+        bare.source = FontSource::System;
+        bare.per_user = true;
+        FontVariant variant;
+        variant.full_name = L"UT Bare Regular";
+        variant.file_path = (fonts_dir / bare_name).wstring();
+        bare.variants.push_back(variant);
+        std::wstring uninstall_error;
+        CHECK(uninstall_family_for_user(bare, scope, uninstall_error));
+        CHECK(uninstall_error.empty());
+        CHECK(!std::filesystem::exists(fonts_dir / bare_name));
+        CHECK(registry_value_count(HKEY_CURRENT_USER, subkey) == 0);
+    }
+
+    // A missing registry key is not an error: the orphaned file in the user fonts folder can
+    // still be removed.
+    {
+        touch_file(fonts_dir / L"UT Orphan-Regular.ttf", "x");
+        FontFamily orphan;
+        orphan.name = L"UT Orphan";
+        orphan.source = FontSource::System;
+        orphan.per_user = true;
+        FontVariant variant;
+        variant.full_name = L"UT Orphan Regular";
+        variant.file_path = (fonts_dir / L"UT Orphan-Regular.ttf").wstring();
+        orphan.variants.push_back(variant);
+        std::wstring uninstall_error;
+        const FontInstallScope missing_scope{ fonts_dir.wstring(), missing_subkey };
+        CHECK(uninstall_family_for_user(orphan, missing_scope, uninstall_error));
+        CHECK(uninstall_error.empty());
+        CHECK(!std::filesystem::exists(fonts_dir / L"UT Orphan-Regular.ttf"));
+    }
+
+    // Files outside the user fonts folder are refused even when the family claims per_user.
+    {
+        FontFamily outside;
+        outside.name = L"UT Outside";
+        outside.source = FontSource::System;
+        outside.per_user = true;
+        FontVariant variant;
+        variant.full_name = L"UT Outside Regular";
+        variant.file_path = font_a.wstring();
+        outside.variants.push_back(variant);
+        std::wstring uninstall_error;
+        CHECK(!uninstall_family_for_user(outside, scope, uninstall_error));
+        CHECK(!uninstall_error.empty());
+        CHECK(std::filesystem::exists(font_a));
+    }
+
+    RegDeleteTreeW(HKEY_CURRENT_USER, subkey.c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, missing_subkey.c_str());
+    // Remove the empty parents this test created; RegDeleteKey only succeeds when empty.
+    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\UnforgettableType\\Tests");
+    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\UnforgettableType");
+    std::filesystem::remove_all(scratch, error);
+}
+
 void test_settings() {
     using namespace ut::core;
     const std::filesystem::path scratch = make_scratch_directory();
@@ -310,6 +651,21 @@ void test_settings() {
     CHECK(loaded.favorites.size() == 2);
     CHECK(loaded.favorites[0] == L"s:segoe ui");
     CHECK(loaded.favorites[1] == L"f:manrope");
+    CHECK(!std::filesystem::exists(std::filesystem::path(path + L".tmp")));
+
+    // Sample text keeps its exact characters: outer spaces, quotes, backslashes, tabs and line
+    // breaks survive a save/load round trip, and overwriting replaces the previous file.
+    {
+        Settings free_form = loaded;
+        free_form.preview_text = L"  Leading and trailing  ";
+        CHECK(save_settings(path, free_form));
+        CHECK(load_settings(path).preview_text == L"  Leading and trailing  ");
+
+        free_form.preview_text = L"Line 1\nLine \"2\" \\ end\t!";
+        CHECK(save_settings(path, free_form));
+        CHECK(load_settings(path).preview_text == L"Line 1\nLine \"2\" \\ end\t!");
+        CHECK(!std::filesystem::exists(std::filesystem::path(path + L".tmp")));
+    }
 
     const std::filesystem::path hand_written = scratch / L"hand.ini";
     {
@@ -358,6 +714,7 @@ int main() {
     test_font_files();
     test_font_css();
     test_font_install_helpers();
+    test_font_install_flow();
     test_settings();
     test_font_collection_helpers();
     std::cout << g_checks << " checks, " << g_failures << " failures\n";

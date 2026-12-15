@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/fonts/cancel_check.h"
+
 #include <dwrite.h>
 #include <dwrite_3.h>
 #include <wrl/client.h>
@@ -18,6 +20,7 @@ std::wstring font_file_path(IDWriteFontFile* file);
 /// Builds a font collection from loose font files so they can be previewed without installing.
 bool create_file_collection(IDWriteFactory* factory, const std::vector<std::wstring>& files,
                             Microsoft::WRL::ComPtr<IDWriteFontCollection>& out,
-                            std::vector<std::wstring>* rejected = nullptr);
+                            std::vector<std::wstring>* rejected = nullptr,
+                            const CancelCheck& cancelled = {});
 
 } // namespace ut::core

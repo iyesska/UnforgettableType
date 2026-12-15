@@ -172,10 +172,19 @@ private:
     void ShowStatus(std::wstring message);
     void RefreshSearchFilter();
     void SetFocusArea(FocusArea area);
+    void CycleFocusArea(int delta);
     void FocusSearch();
-    void SetSearchQuery(std::wstring query, int caret);
+    void SetSearchQuery(std::wstring query);
     void LayoutActionBar();
-    bool PasteIntoSearch();
+    void CreateSearchEdit();
+    void UpdateSearchEditStyle();
+    void PositionSearchEdit();
+    void UpdateSearchEditVisibility();
+    void SetSearchEditText(const std::wstring& text);
+    [[nodiscard]] std::wstring SearchEditText() const;
+    [[nodiscard]] bool HandleSearchEditKey(WPARAM key);
+    static LRESULT CALLBACK SearchEditProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+                                           UINT_PTR subclass, DWORD_PTR ref);
     void MoveSelection(int delta);
     void CycleVariant(int delta);
     void ScrollListBy(int delta);
@@ -186,7 +195,6 @@ private:
     void FinishScreenshot();
     void CaptureWindowToPng(const std::wstring& path);
     bool OnKeyDown(WPARAM key);
-    void OnChar(WPARAM character);
 
     // Hit testing.
     [[nodiscard]] int SidebarHitTest(float x, float y) const; // index into sidebar_items_, -1
@@ -249,9 +257,11 @@ private:
 
     // Focus, hover and pointer state.
     FocusArea focus_ = FocusArea::List;
-    int search_caret_ = 0;
-    bool caret_visible_ = true;
-    DWORD caret_last_tick_ = 0;
+    HWND search_edit_ = nullptr;
+    HFONT search_edit_font_ = nullptr;
+    HBRUSH search_edit_brush_ = nullptr;
+    UINT search_edit_dpi_ = 0;
+    bool search_edit_suppress_ = false;
     int hovered_sidebar_ = -1;
     int pressed_sidebar_ = -1;
     int hovered_row_ = -1;

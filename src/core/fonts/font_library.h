@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/fonts/cancel_check.h"
 #include "core/fonts/font_types.h"
 #include "core/text/localization.h"
 
@@ -15,6 +16,8 @@ struct ScanRequest {
 };
 
 /// Enumerates installed fonts and loose font files. Safe to call from a worker thread.
-FontLibrary build_font_library(const ScanRequest& request);
+/// The returned library owns the DirectWrite collections the UI needs, so the UI thread never
+/// enumerates fonts or builds collections itself. The optional check stops long scans early.
+FontLibrary build_font_library(const ScanRequest& request, const CancelCheck& cancelled = {});
 
 } // namespace ut::core

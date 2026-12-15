@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="assets/icons/unforgettable-type-mark-dark.png" width="72" alt="Unforgettable Type mark">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/icons/unforgettable-type-mark-dark.png">
+  <img src="assets/icons/unforgettable-type-mark-light.png" width="72" alt="Unforgettable Type logo">
+</picture>
 
 # Unforgettable Type
 
@@ -68,8 +71,10 @@ runtime, no accounts, no telemetry, and no font ever leaves the machine.
 
 **Output and font installation**
 
-- **Copy CSS** writes one `@font-face` rule per style (a `local()` name, the file URL and
-  format, weight, style and `font-display: swap`) plus a `.specimen` helper class.
+- **Copy CSS** writes one `@font-face` rule per style with a `local()` name, weight, style,
+  stretch and `font-display: swap`, plus a `.specimen` helper class. Loose single-file fonts
+  also include a percent-encoded `file:` URL and format; installed families and `.ttc`/`.otc`
+  collections stay `local()` only because browsers cannot load them from a Windows file URL.
 - **Install** copies a loose family into `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, registers
   it under `HKEY_CURRENT_USER` and tells Windows the font table changed. The confirmation
   says exactly that, and other accounts on the PC are untouched.
@@ -135,7 +140,7 @@ remove everything.
 | Rescan the library                       | `F5`                                        |
 | Settings                                 | `Ctrl+,`                                    |
 | Clear search, leave field, back to all   | `Esc`                                       |
-| Paste into search                        | `Ctrl+V` (with search focused)              |
+| Edit search text (native edit control)   | Standard Windows editing, `Ctrl+A/C/V/X/Z`  |
 
 In dialogs, `Tab` and `Shift+Tab` move focus, `Enter` or `Space` activates the focused
 choice, arrows move between choices, and `Esc` cancels. Destructive confirmations open

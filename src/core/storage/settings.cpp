@@ -33,6 +33,88 @@ std::wstring local_app_data_dir() {
     return result;
 }
 
+/// Quotes a free-form value so leading/trailing spaces, '=', quotes and line breaks survive a
+/// round trip through the INI file.
+std::wstring quote_value(std::wstring_view value) {
+    std::wstring result = L"\"";
+    for (const wchar_t character : value) {
+        switch (character) {
+        case L'\\':
+            result += L"\\\\";
+            break;
+        case L'"':
+            result += L"\\\"";
+            break;
+        case L'\n':
+            result += L"\\n";
+            break;
+        case L'\r':
+            result += L"\\r";
+            break;
+        case L'\t':
+            result += L"\\t";
+            break;
+        default:
+            result.push_back(character);
+            break;
+        }
+    }
+    result.push_back(L'"');
+    return result;
+}
+
+/// Parses a quoted value produced by quote_value. Unquoted legacy values are returned trimmed.
+std::wstring parse_text_value(std::wstring_view raw) {
+    const std::wstring trimmed = trim(raw);
+    if (trimmed.size() >= 2 && trimmed.front() == L'"' && trimmed.back() == L'"') {
+        std::wstring result;
+        bool valid = true;
+        for (std::size_t index = 1; index + 1 < trimmed.size(); ++index) {
+            const wchar_t character = trimmed[index];
+            if (character == L'"') {
+                valid = false;
+                break;
+            }
+            if (character != L'\\') {
+                result.push_back(character);
+                continue;
+            }
+            if (index + 2 >= trimmed.size()) {
+                valid = false;
+                break;
+            }
+            const wchar_t escaped = trimmed[++index];
+            switch (escaped) {
+            case L'\\':
+                result.push_back(L'\\');
+                break;
+            case L'"':
+                result.push_back(L'"');
+                break;
+            case L'n':
+                result.push_back(L'\n');
+                break;
+            case L'r':
+                result.push_back(L'\r');
+                break;
+            case L't':
+                result.push_back(L'\t');
+                break;
+            default:
+                valid = false;
+                break;
+            }
+            if (!valid) {
+                break;
+            }
+        }
+        if (valid) {
+            return result;
+        }
+    }
+    return trimmed;
+}
+
 std::wstring serialize(const Settings& settings) {
     std::wstring output;
     output += L"[app]\n";
@@ -46,7 +128,7 @@ std::wstring serialize(const Settings& settings) {
                                ? L"english"
                                : (settings.language == Language::Spanish ? L"spanish" : L"system")) +
               L"\n";
-    output += L"preview_text=" + settings.preview_text + L"\n";
+    output += L"preview_text=" + quote_value(settings.preview_text) + L"\n";
     output += L"specimen_size=" + std::to_wstring(settings.specimen_size) + L"\n";
     output += L"maximized=" + std::wstring(settings.maximized ? L"1" : L"0") + L"\n";
     output += L"window_x=" + std::to_wstring(settings.window_x) + L"\n";
@@ -101,8 +183,12 @@ Settings load_settings(const std::wstring& path) {
         if (end == std::wstring::npos) {
             end = text.size();
         }
-        const std::wstring line = trim(std::wstring_view(text).substr(start, end - start));
+        std::wstring raw_line = text.substr(start, end - start);
         start = end + 1;
+        if (!raw_line.empty() && raw_line.back() == L'\r') {
+            raw_line.pop_back();
+        }
+        const std::wstring line = trim(raw_line);
 
         if (line.empty() || line.front() == L'#' || line.front() == L';') {
             continue;
@@ -111,12 +197,13 @@ Settings load_settings(const std::wstring& path) {
             section = lowercase(trim(std::wstring_view(line).substr(1, line.size() - 2)));
             continue;
         }
-        const std::size_t equals = line.find(L'=');
+        const std::size_t equals = raw_line.find(L'=');
         if (equals == std::wstring::npos) {
             continue;
         }
-        const std::wstring key = lowercase(trim(std::wstring_view(line).substr(0, equals)));
-        const std::wstring value = trim(std::wstring_view(line).substr(equals + 1));
+        const std::wstring key = lowercase(trim(std::wstring_view(raw_line).substr(0, equals)));
+        const std::wstring_view raw_value = std::wstring_view(raw_line).substr(equals + 1);
+        const std::wstring value = trim(raw_value);
 
         if (section == L"app") {
             if (key == L"theme") {
@@ -134,8 +221,9 @@ Settings load_settings(const std::wstring& path) {
                     settings.language = Language::System;
                 }
             } else if (key == L"preview_text") {
-                if (!value.empty()) {
-                    settings.preview_text = value;
+                const std::wstring parsed = parse_text_value(raw_value);
+                if (!parsed.empty()) {
+                    settings.preview_text = parsed;
                 }
             } else if (key == L"specimen_size") {
                 const int size = _wtoi(value.c_str());
@@ -173,16 +261,36 @@ bool save_settings(const std::wstring& path, const Settings& settings) {
     if (path.empty()) {
         return false;
     }
+    const std::filesystem::path target(path);
     std::error_code error;
-    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
-    const std::wstring text = serialize(settings);
-    const std::string bytes = narrow(text);
-    std::ofstream file(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
-    if (!file) {
+    if (!target.parent_path().empty()) {
+        std::filesystem::create_directories(target.parent_path(), error);
+    }
+    // Write next to the target first, then swap it in one step. A crash or a full disk can
+    // then never leave a half-written settings.ini behind.
+    const std::wstring temporary = path + L".tmp";
+    const std::string bytes = narrow(serialize(settings));
+    {
+        std::ofstream file(std::filesystem::path(temporary), std::ios::binary | std::ios::trunc);
+        if (!file) {
+            return false;
+        }
+        file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        file.flush();
+        if (!file.good()) {
+            file.close();
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            return false;
+        }
+    }
+    if (MoveFileExW(temporary.c_str(), path.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == FALSE) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
         return false;
     }
-    file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    return file.good();
+    return true;
 }
 
 } // namespace ut::core

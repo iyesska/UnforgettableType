@@ -72,6 +72,14 @@ MainWindow::~MainWindow() {
         DestroyWindow(window_);
     }
     window_ = nullptr;
+    if (search_edit_font_ != nullptr) {
+        DeleteObject(search_edit_font_);
+        search_edit_font_ = nullptr;
+    }
+    if (search_edit_brush_ != nullptr) {
+        DeleteObject(search_edit_brush_);
+        search_edit_brush_ = nullptr;
+    }
 }
 
 bool MainWindow::Create(HINSTANCE instance, StartupOptions options, int show_command,
@@ -216,6 +224,7 @@ bool MainWindow::Initialize(std::wstring& error) {
     }
     initialized_ = true;
     register_gdi_fonts_once();
+    CreateSearchEdit();
     if (!dialog_.Initialize(instance_, window_, error)) {
         return false;
     }
@@ -261,34 +270,21 @@ bool MainWindow::OnKeyDown(WPARAM key) {
     }
 
     if (key == VK_TAB) {
-        const FocusArea order[] = { FocusArea::Search, FocusArea::List, FocusArea::Detail };
-        int current = 0;
-        for (int index = 0; index < 3; ++index) {
-            if (order[index] == focus_) {
-                current = index;
-                break;
-            }
-        }
-        const int next = ((current + (shift ? -1 : 1)) % 3 + 3) % 3;
-        if (order[next] == FocusArea::Search) {
-            FocusSearch();
-        } else {
-            SetFocusArea(order[next]);
-        }
+        CycleFocusArea(shift ? -1 : 1);
         return true;
     }
 
     if (key == VK_ESCAPE) {
         if (focus_ == FocusArea::Search) {
             if (!search_query_.empty()) {
-                SetSearchQuery(L"", 0);
+                SetSearchQuery(L"");
             } else {
                 SetFocusArea(FocusArea::List);
             }
         } else if (focus_ == FocusArea::Detail) {
             SetFocusArea(FocusArea::List);
         } else if (!search_query_.empty()) {
-            SetSearchQuery(L"", 0);
+            SetSearchQuery(L"");
         } else if (filter_ != Filter::All) {
             SetFilter(Filter::All);
         }
@@ -328,10 +324,6 @@ bool MainWindow::OnKeyDown(WPARAM key) {
             }
             return true;
         }
-        if (key == 'V' && focus_ == FocusArea::Search) {
-            PasteIntoSearch();
-            return true;
-        }
         if (key == VK_OEM_MINUS || key == VK_SUBTRACT) {
             SetSpecimenSize(settings_.specimen_size - 4);
             return true;
@@ -346,66 +338,6 @@ bool MainWindow::OnKeyDown(WPARAM key) {
     if (key == VK_F5) {
         RunAction(Action::Refresh);
         return true;
-    }
-
-    const auto reset_caret = [&] {
-        caret_visible_ = true;
-        caret_last_tick_ = GetTickCount();
-        SetTimer(window_, kCaretTimer, kCaretBlinkMs, nullptr);
-        InvalidateAll();
-    };
-
-    if (focus_ == FocusArea::Search) {
-        const int length = static_cast<int>(search_query_.size());
-        switch (key) {
-        case VK_LEFT:
-            if (search_caret_ > 0) {
-                --search_caret_;
-            }
-            reset_caret();
-            return true;
-        case VK_RIGHT:
-            if (search_caret_ < length) {
-                ++search_caret_;
-            }
-            reset_caret();
-            return true;
-        case VK_HOME:
-            search_caret_ = 0;
-            reset_caret();
-            return true;
-        case VK_END:
-            search_caret_ = length;
-            reset_caret();
-            return true;
-        case VK_BACK:
-            if (search_caret_ > 0 && !search_query_.empty()) {
-                const int position = std::clamp(search_caret_, 1, length);
-                std::wstring next = search_query_;
-                next.erase(next.begin() + (position - 1));
-                SetSearchQuery(std::move(next), position - 1);
-            }
-            reset_caret();
-            return true;
-        case VK_DELETE:
-            if (search_caret_ < length) {
-                const int position = std::clamp(search_caret_, 0, length - 1);
-                std::wstring next = search_query_;
-                next.erase(next.begin() + position);
-                SetSearchQuery(std::move(next), position);
-            }
-            reset_caret();
-            return true;
-        case VK_RETURN:
-        case VK_UP:
-        case VK_DOWN:
-            if (!visible_.empty()) {
-                SetFocusArea(FocusArea::List);
-            }
-            return true;
-        default:
-            return false;
-        }
     }
 
     if (key == VK_UP) {
@@ -473,24 +405,6 @@ bool MainWindow::OnKeyDown(WPARAM key) {
         return true;
     }
     return false;
-}
-
-void MainWindow::OnChar(WPARAM character) {
-    if (focus_ != FocusArea::Search || dialog_.open()) {
-        return;
-    }
-    if (character < 32 || character == 127) {
-        return;
-    }
-    if (search_query_.size() >= static_cast<std::size_t>(kSearchMaxLength)) {
-        return;
-    }
-    const std::size_t position = static_cast<std::size_t>(
-        std::clamp(search_caret_, 0, static_cast<int>(search_query_.size())));
-    std::wstring next = search_query_;
-    next.insert(next.begin() + static_cast<std::ptrdiff_t>(position),
-                static_cast<wchar_t>(character));
-    SetSearchQuery(std::move(next), static_cast<int>(position + 1));
 }
 
 LRESULT CALLBACK MainWindow::WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -700,9 +614,26 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
 
-    case WM_CHAR:
-        OnChar(wparam);
-        return 0;
+    case WM_COMMAND:
+        if (LOWORD(wparam) == kSearchEditId && HIWORD(wparam) == EN_CHANGE) {
+            if (!search_edit_suppress_) {
+                SetSearchQuery(SearchEditText());
+            }
+            return 0;
+        }
+        break;
+
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: {
+        if (reinterpret_cast<HWND>(lparam) == search_edit_ &&
+            search_edit_brush_ != nullptr) {
+            HDC dc = reinterpret_cast<HDC>(wparam);
+            SetTextColor(dc, to_gdi(theme_.text));
+            SetBkColor(dc, to_gdi(theme_.content));
+            return reinterpret_cast<LRESULT>(search_edit_brush_);
+        }
+        break;
+    }
 
     case WM_THEMECHANGED:
         ApplyTheme();
@@ -833,19 +764,31 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
                               hovered_action_ != Action::None || hovered_specimen_ ||
                               hovered_header_star_ || hovered_search_clear_ ||
                               hovered_list_scrollbar_ || hovered_detail_scrollbar_ ||
-                              slider_hovered_ || title_bar_.IsButtonPoint(point.x, point.y) ||
-                              ui::contains(search_rect_, point);
+                              slider_hovered_ || title_bar_.IsButtonPoint(point.x, point.y);
             SetCursor(LoadCursorW(nullptr, hand ? IDC_HAND : IDC_ARROW));
             return TRUE;
         }
         break;
 
     case WM_LBUTTONDOWN: {
-        SetFocus(window_);
         if (dialog_.open()) {
             return 0;
         }
         const D2D1_POINT_2F point = ClientToDip(lparam);
+        pressed_search_clear_ = false;
+        pressed_sidebar_ = -1;
+        pressed_action_ = Action::None;
+        if (ui::contains(search_rect_, point)) {
+            if (!search_query_.empty() && ui::contains(search_clear_rect_, point)) {
+                pressed_search_clear_ = true;
+                SetFocusArea(FocusArea::Search);
+            } else {
+                FocusSearch();
+            }
+            InvalidateAll();
+            return 0;
+        }
+        SetFocus(window_);
         const auto begin_scroll_drag = [&](bool is_list) {
             const D2D1_RECT_F viewport = is_list ? list_rect_ : detail_rect_;
             const float content_height = is_list ? static_cast<float>(ListContentHeight())
@@ -879,40 +822,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             InvalidateAll();
             return 0;
         }
-        pressed_search_clear_ = false;
-        pressed_sidebar_ = -1;
-        pressed_action_ = Action::None;
 
-        if (ui::contains(search_rect_, point)) {
-            if (!search_query_.empty() && ui::contains(search_clear_rect_, point)) {
-                pressed_search_clear_ = true;
-                InvalidateAll();
-                return 0;
-            }
-            SetFocusArea(FocusArea::Search);
-            const D2D1_RECT_F text_rect = search_text_rect(search_rect_, !search_query_.empty());
-            const float available = ui::rect_width(text_rect);
-            const int old_caret =
-                std::clamp(search_caret_, 0, static_cast<int>(search_query_.size()));
-            const float offset = search_scroll_offset(renderer_, search_query_, old_caret, available);
-            const float local = point.x - text_rect.left + offset;
-            int best = 0;
-            float best_distance = 1.0e9f;
-            for (int index = 0; index <= static_cast<int>(search_query_.size()); ++index) {
-                const float distance =
-                    std::fabs(search_caret_pixel(renderer_, search_query_, index) - local);
-                if (distance < best_distance) {
-                    best_distance = distance;
-                    best = index;
-                }
-            }
-            search_caret_ = best;
-            caret_visible_ = true;
-            caret_last_tick_ = GetTickCount();
-            SetTimer(window_, kCaretTimer, kCaretBlinkMs, nullptr);
-            InvalidateAll();
-            return 0;
-        }
         if (ui::contains(sample_button_rect_, point)) {
             pressed_action_ = Action::SampleText;
             InvalidateAll();
@@ -1004,7 +914,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         if (pressed_search_clear_) {
             pressed_search_clear_ = false;
             if (ui::contains(search_clear_rect_, point)) {
-                SetSearchQuery(L"", 0);
+                SetSearchQuery(L"");
                 SetFocusArea(FocusArea::Search);
             }
             changed = true;
@@ -1097,15 +1007,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     }
 
     case WM_TIMER:
-        if (wparam == kCaretTimer) {
-            if (focus_ == FocusArea::Search) {
-                caret_visible_ = !caret_visible_;
-                caret_last_tick_ = GetTickCount();
-                InvalidateRect(window_, nullptr, FALSE);
-            } else {
-                KillTimer(window_, kCaretTimer);
-            }
-        } else if (wparam == kStatusTimer) {
+        if (wparam == kStatusTimer) {
             KillTimer(window_, kStatusTimer);
             status_message_.clear();
             InvalidateAll();
@@ -1145,7 +1047,6 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         if (action_thread_.joinable()) {
             action_thread_.join();
         }
-        KillTimer(window_, kCaretTimer);
         KillTimer(window_, kStatusTimer);
         KillTimer(window_, kScreenshotTimer);
         PostQuitMessage(0);

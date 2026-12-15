@@ -14,14 +14,20 @@
 
 namespace ut::app::detail {
 
+inline COLORREF to_gdi(D2D1_COLOR_F color) {
+    const auto channel = [](float value) -> BYTE {
+        return static_cast<BYTE>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
+    };
+    return RGB(channel(color.r), channel(color.g), channel(color.b));
+}
+
 inline constexpr UINT kFontsReadyMessage = WM_APP + 1;
 inline constexpr UINT kActionDoneMessage = WM_APP + 2;
-inline constexpr UINT_PTR kCaretTimer = 1;
 inline constexpr UINT_PTR kStatusTimer = 2;
 inline constexpr UINT_PTR kScreenshotTimer = 3;
-inline constexpr UINT kCaretBlinkMs = 530;
 inline constexpr UINT kStatusDurationMs = 3200;
 inline constexpr int kSearchMaxLength = 120;
+inline constexpr int kSearchEditId = 4001;
 inline constexpr float kDetailScrollStep = 64.0f;
 
 struct ScrollMetrics {
@@ -59,26 +65,6 @@ inline ScrollMetrics scroll_metrics(D2D1_RECT_F viewport, float content_height, 
 inline D2D1_RECT_F search_text_rect(D2D1_RECT_F search, bool has_query) {
     const float right = search.right - (has_query ? 32.0f : 10.0f);
     return D2D1::RectF(search.left + 34.0f, search.top + 1.0f, right, search.bottom - 1.0f);
-}
-
-inline float search_caret_pixel(ui::Renderer& renderer, const std::wstring& query, int caret) {
-    const int length = static_cast<int>(query.size());
-    caret = std::clamp(caret, 0, length);
-    if (caret == 0) {
-        return 0.0f;
-    }
-    return renderer.measure_text(
-        std::wstring_view(query).substr(0, static_cast<std::size_t>(caret)), 12.5f,
-        DWRITE_FONT_WEIGHT_MEDIUM);
-}
-
-inline float search_scroll_offset(ui::Renderer& renderer, const std::wstring& query, int caret,
-                                  float available_width) {
-    if (query.empty()) {
-        return 0.0f;
-    }
-    return std::max(0.0f, search_caret_pixel(renderer, query, caret) -
-                              std::max(1.0f, available_width));
 }
 
 inline std::wstring variant_label(const core::FontVariant& variant,
