@@ -11,8 +11,8 @@ a reproduction are the strongest input.
 - **Honest install flow.** Tighten the per-user Install and Uninstall path, cover partial
   failures and keep the library in step after Windows font-table changes. The duplicate
   listing of a loose file next to its newly installed copy is a known rough edge.
-- **Packaging.** Portable ZIP and `SHA256SUMS.txt` on every release; a Scoop manifest in
-  the author's bucket; release notes copied from the changelog.
+- **Packaging.** Portable ZIP and `SHA256SUMS.txt` on every release; Scoop manifest in the
+  author's bucket (added with 0.1.0); release notes copied from the changelog.
 - **Documentation.** Installation, architecture, decision log and release process kept in
   step with the code.
 - **Tests.** More coverage for path handling, source expansion, CSS output, localization

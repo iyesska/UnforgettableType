@@ -99,6 +99,13 @@ Unforgettable Type runs on Windows 10 or newer, x64. Every download is on
 | -------- | ------------------------------------------------ | ------------------------------------------------ |
 | Portable | `UnforgettableType-<version>-portable-x64.zip`   | Unzip anywhere and run `UnforgettableType.exe`. |
 
+Or install it with Scoop, from the author's bucket:
+
+```powershell
+scoop bucket add iyesska https://github.com/iyesska/scoop-bucket
+scoop install unforgettabletype
+```
+
 There is no installer yet; a per-user setup is on the [roadmap](ROADMAP.md). The ZIP needs
 no runtime libraries and writes nothing outside your user profile. Settings live in
 `%LOCALAPPDATA%\UnforgettableType\settings.ini`, which is shared between copies of the
