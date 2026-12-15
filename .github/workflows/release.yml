@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, for example 0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Resolve the version
+        id: version
+        shell: pwsh
+        run: |
+          $version = '${{ inputs.version }}'
+          if (-not $version -and '${{ github.ref_type }}' -eq 'tag') {
+            $version = '${{ github.ref_name }}'
+          }
+          $version = $version.TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+') {
+            throw "Could not resolve a version from '$version'."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+
+      - name: Check the version and the changelog
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $cmake = Get-Content CMakeLists.txt -Raw
+          if ($cmake -notmatch "project\(\s*UnforgettableType\s+VERSION\s+$([regex]::Escape($version))(\s|\))") {
+            throw "CMakeLists.txt does not declare version $version."
+          }
+          $changelog = Get-Content CHANGELOG.md -Raw
+          if ($changelog -notmatch "(?m)^##\s+$([regex]::Escape($version))(\s|$)") {
+            throw "CHANGELOG.md has no section for $version."
+          }
+
+      - name: Check the documentation links
+        shell: pwsh
+        run: ./scripts/check-docs.ps1
+
+      - name: Build Release and run tests
+        shell: pwsh
+        run: ./scripts/build.ps1 -Configuration Release -Test
+
+      - name: Package the portable build
+        shell: pwsh
+        run: ./scripts/package.ps1 -SkipBuild -Version '${{ steps.version.outputs.version }}'
+
+      - name: Extract the release notes
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $lines = Get-Content CHANGELOG.md
+          $start = ($lines | Select-String -Pattern "^##\s+$([regex]::Escape($version))(\s|$)" | Select-Object -First 1).LineNumber
+          if (-not $start) {
+            throw "CHANGELOG.md has no section for $version."
+          }
+          $section = @($lines | Select-Object -Skip $start)
+          $next = $section | Select-String -Pattern '^##\s' | Select-Object -First 1
+          if ($next) {
+            $section = @($section | Select-Object -First ($next.LineNumber - 1))
+          }
+          $text = (($section -join "`n").Trim()) + "`n"
+          Set-Content -LiteralPath release-notes.md -Value $text -Encoding utf8 -NoNewline
+
+      - name: Publish the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Unforgettable Type ${{ steps.version.outputs.version }}
+          body_path: release-notes.md
+          fail_on_unmatched_files: true
+          files: |
+            dist/UnforgettableType-${{ steps.version.outputs.version }}-portable-x64.zip
+            dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

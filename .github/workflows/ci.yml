@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Check the documentation links
+        shell: pwsh
+        run: ./scripts/check-docs.ps1
+
+      - name: Build Release and run tests
+        shell: pwsh
+        run: ./scripts/build.ps1 -Configuration Release -Test
+
+      - name: Smoke test the window
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path build\release\bin\UnforgettableType.exe
+          $shot = Join-Path $env:RUNNER_TEMP 'smoke.png'
+          $process = Start-Process -FilePath $exe -ArgumentList '--dark', '--english', '--screenshot', $shot, '--screenshot-delay', '3000' -PassThru
+          if (-not $process.WaitForExit(30000)) {
+            Stop-Process -Id $process.Id -Force
+            throw 'The app did not exit after taking a screenshot.'
+          }
+          if ($process.ExitCode -ne 0) {
+            throw "The app exited with code $($process.ExitCode)."
+          }
+          if (-not (Test-Path -LiteralPath $shot)) {
+            throw 'The smoke screenshot was not created.'
+          }
+          if ((Get-Item -LiteralPath $shot).Length -le 0) {
+            throw 'The smoke screenshot is empty.'
+          }
+
+      - name: Package the portable build
+        shell: pwsh
+        run: ./scripts/package.ps1 -SkipBuild
+
+      - name: Upload the portable artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: portable-x64
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,93 @@
+name: Bug report
+description: A font, specimen, filter or action behaves incorrectly.
+title: "[Bug]: "
+labels: ["bug", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. A font file that reproduces the problem and the exact steps
+        are the fastest way to a fix. If the font cannot be shared publicly, say so and
+        describe where it came from and what kind of font it is.
+  - type: input
+    id: version
+    attributes:
+      label: Unforgettable Type version
+      description: The release file name you downloaded, or the output of `UnforgettableType.exe --version`.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How are you running it?
+      options:
+        - Portable ZIP
+        - Scoop
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      description: Run `winver` and paste the line it shows.
+      placeholder: "Windows 11 23H2, build 22631.4460"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it happen?
+      options:
+        - Font library or scanning
+        - Loose font files or folders
+        - Specimen or style chips
+        - Metadata or variable axes
+        - Copy CSS
+        - Install or uninstall for my account
+        - Reveal in Explorer
+        - Theme, language or scaling
+        - Keyboard or accessibility
+        - Command line or screenshot
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps starting from a fresh launch.
+      placeholder: |
+        1. Add a folder with the attached font file.
+        2. Select the family under Font files.
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: font
+    attributes:
+      label: Font details
+      description: >
+        Family name, file format (TTF, OTF, TTC, OTC), whether it is a variable font, and
+        where it came from. Attach the file if it is under 10 MB and can be shared.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Display scaling, multi-monitor setup, theme, interface language, or a screenshot.
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
+        - label: I am running the latest release.
+          required: true

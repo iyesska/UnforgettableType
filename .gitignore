@@ -1,0 +1,16 @@
+# Build output
+/build/
+/dist/
+/out/
+
+# Local design and agent notes. They stay on disk and are never published.
+/.opencode/
+
+# Editor and OS noise
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+Thumbs.db
+Desktop.ini
